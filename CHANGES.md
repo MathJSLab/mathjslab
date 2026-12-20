@@ -33,6 +33,11 @@ project adheres to [Semantic Versioning](http://semver.org/).
   installed declarations with both compilers, use stable webpack module output,
   and restrict automated dependency updates to declared semver ranges.
 
+- Harden local release validation: exclude protected test-result artifacts from
+  formatting and lint, allow the educational consumer fixture its execution
+  time, and configure the shared source root for app and Markdown adapter
+  checks.
+
 ## 2.10.0
 
 - Fix source coordinates after numeric elementwise operators and transpose:

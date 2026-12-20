@@ -9,8 +9,9 @@ commit or push. Existing `git:*` commands, including `git:all:npm:publish`,
 remain explicit operations requiring separate authorization; the latter commits
 and pushes before staging.
 
-For the first planned release, see the
-[2.11.0 runbook](first-staged-release-2.11.0.md).
+The first staged release, `mathjslab@2.11.0`, was published and independently
+verified on 2026-12-20. See the
+[publication record and runbook](first-staged-release-2.11.0.md).
 
 ## Requirements and account validation
 
@@ -31,13 +32,12 @@ creation. Do not use recovery codes for routine approval.
 The VM can upload with its token while another browser approves directly on
 npmjs.com, avoiding cross-device Bluetooth authentication in the VM. The tested
 setup uses VM-01 for token-based operations and Chrome on DESKTOP-01 (Debian),
-accessed through RDP, for passkey authentication. The successful login
-validates the authenticator; publication approval still needs a real authorized
-release. No vTPM or ESXi infrastructure change is required for this
-arrangement. Review the package/version/tag and artifact before approval. A
-successful protected token creation validates an administrative challenge;
-approving an actual release still needs separate validation and explicit
-authorization.
+accessed through RDP, for passkey authentication. Publication of 2.11.0
+validated the complete upload, browser approval and registry-verification path
+without a vTPM or ESXi infrastructure change. Review the package/version/tag
+and artifact before each future approval. A successful login or protected token
+creation does not replace that release's explicit authorization and 2FA
+approval.
 
 ## Stage-only token and Windows configuration
 

@@ -139,24 +139,36 @@ test-results/npm-release/mathjslab-2.11.0/mathjslab-2.11.0.tgz
 test-results/npm-release/mathjslab-2.11.0/release.json
 ```
 
-Final review removed a duplicate TypeScript entry from `CHANGES.md` and
-repacked the unsubmitted artifact without recompiling. The active tarball is
-1,885,724 bytes, targets `latest` and matches both receipt digests. Comparing
+Final review removed a duplicate TypeScript entry from `CHANGES.md`; the later
+release-note update also records the local validation fixes. Both updates
+repacked the unsubmitted artifact without recompiling. Consult the active
+`release.json` for the current integrity digests and `latest` tag. Comparing
 every packed file with the validated tarball in `test-results/release-K4KZUQ/`
 confirmed 121 unchanged files; only the release notes differ. Packed version,
 manifest and notes match the working tree, and the lockfile version is 2.11.0.
 The comparison and archive-deletion checks are recorded in
-`test-results/final-review-2.11.0/artifact-verification.json`.
+`test-results/final-review-2.11.0/artifact-verification.json`. The subsequent
+release-note-only repack was checked in the same way; its current receipt and
+unchanged-file comparison are recorded in
+`test-results/release-notes-2.11.0/verification.json`.
 
-No submission marker exists. Keep this artifact unchanged and use
-`npm run release:resume` only after separate upload authorization, rather than
-rebuilding with `do:all`.
+The maintainer subsequently submitted and approved this exact artifact. Version
+2.11.0 was published on 2026-12-20 at 20:09:21.820 UTC; independent read-only
+verification at 20:10:42.980 UTC matched both registry digests to the preserved
+tarball and receipt, with `latest=2.11.0` and unchanged `beta=1.7.0-b1`. The
+submission marker now records the completed upload attempt. Preserve the
+published artifact and receipt unchanged; do not rebuild or resubmit 2.11.0.
+See the
+[publication record](first-staged-release-2.11.0.md#publication-completed) and
+`test-results/release-verification-2.11.0/registry.json`.
 
 Migration validation performed no npm staging, publication, commits, pushes,
 tags, GitHub releases or credential changes. At that checkpoint Git HEAD was
-`fd96f6073761901b88ed36517ae6f42b3c4ad5a6`. A separate subsequent authorization
-covers final review and a local commit only; uploads and remote Git operations
-remain outside that authorization.
+`fd96f6073761901b88ed36517ae6f42b3c4ad5a6`. Subsequent separately authorized
+actions committed and pushed preparation as `1192268`, followed by the
+maintainer's staged upload and browser approval. The current documentation
+update records publication with a local commit only; it does not create a Git
+tag or GitHub release or push these documentation changes.
 
 See the [preceding compatibility assessment](typescript-7-assessment.md),
 [ts-loader compiler option](https://github.com/TypeStrong/ts-loader#compiler),

@@ -1,10 +1,37 @@
 # First staged release: mathjslab 2.11.0
 
+## Publication completed
+
+`mathjslab@2.11.0` was published on **2026-12-20 at 20:09:21.820 UTC**. The
+maintainer approved the staged package in the browser on DESKTOP-01, and the
+waiting VM-01 terminal confirmed publication. A separate credential-free,
+read-only registry query at **20:10:42.980 UTC** verified:
+
+| Item              | Verified value                                                                                    |
+| ----------------- | ------------------------------------------------------------------------------------------------- |
+| Published version | `mathjslab@2.11.0`                                                                                |
+| `latest`          | `2.11.0`                                                                                          |
+| `beta`            | `1.7.0-b1`, unchanged                                                                             |
+| SHA-1 / SHASUM    | `8d7486079ab8ed5bcf7e919caec2fb49dfb1cd78`                                                        |
+| SHA-512 integrity | `sha512-IGlNKAaymSDAzkIy5TgE7S6KEfxwzgEKkToc2TtRQbdLviOA/bNTrmxzVK44n9p0P8YdZ1OPrKFsUyDp4l20Ig==` |
+
+Both registry digests matched the preserved tarball and `release.json` exactly.
+The local evidence is `test-results/release-verification-2.11.0/registry.json`;
+the public package is
+[mathjslab 2.11.0](https://www.npmjs.com/package/mathjslab/v/2.11.0). This
+completes live acceptance of the Stage Only upload, human approval and
+public-verification flow. Tokens and account security were not changed.
+
+The procedure below records how this first release was prepared and approved.
+It is historical for version 2.11.0: do not rebuild or submit that published
+version again. Preserve its artifact and receipt as publication evidence.
+
+## Preparation and approval procedure
+
 The initial TypeScript 6 artifact was superseded during the authorized
 [dual-compiler migration](typescript-toolchain.md) and its archived copy was
-subsequently deleted at the maintainer's request. The active 2.11.0 artifact
-contains the migrated toolchain and reviewed release notes. Review its
-validation record before any separately authorized upload.
+subsequently deleted at the maintainer's request. The published 2.11.0 artifact
+contains the migrated toolchain and reviewed release notes.
 
 This is a runbook, not authorization to execute a release. Preparing this
 document does not change the package version, upload a stage, approve a
@@ -12,10 +39,10 @@ publication, commit, push, tag or create a GitHub release. Use the scripts
 described in [npm publishing](npm-publishing.md).
 
 Local preparation of version 2.11.0 was authorized separately on 2026-12-20.
-Version metadata and release notes now target 2.11.0. This authorization does
-not permit staging, publication or Git operations. After successful
-`release:prepare`, retain its artifact and use `release:resume` only after
-separate upload authorization; do not repeat `do:all` for that artifact.
+That preparation authorization did not itself permit staging, publication or
+Git operations. Subsequent separately authorized actions completed publication
+as recorded above. The procedure retains the separation between preparation,
+staged upload, human approval and final verification.
 
 ## Version and release contents
 
@@ -25,7 +52,8 @@ change has been identified. The notes also cover the new staged publishing
 workflow. See the [local preparation record](release-preparation-2.11.0.md) for
 dependency updates, validation and preparation corrections.
 
-On 2026-12-20, a credential-free public-registry query reported:
+Before publication on 2026-12-20, a credential-free public-registry query
+reported:
 
 | Item                                | Value      |
 | ----------------------------------- | ---------- |
