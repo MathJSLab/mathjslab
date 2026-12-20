@@ -50,7 +50,11 @@ can suspend.
 - [Generated API reference](api-reference.md): exported declarations and JSDoc.
 - [Householder reflectors](householder-reflectors.md): numerical implementation
   notes.
-- [Release preparation for 2.10.0](release-preparation.md): current review,
+- [Development resumption and handoff](development-handoff.md): current status,
+  candidate gate and application follow-up.
+- [Local npm staged publishing](npm-publishing.md): preserved artifacts,
+  submission, human approval and publication verification.
+- [Release preparation for 2.10.0](release-preparation.md): historical review,
   validation scope and organization mirror audit.
 - [Release notes](../CHANGES.md) and [contributing](../CONTRIBUTING.md).
 

@@ -53,6 +53,15 @@ Prefer focused tests with explicit setup over large tests that validate several
 unrelated contracts at once. Large numerical workflows are still useful, but
 small contract tests make failures easier to diagnose.
 
+## Publishing workflow regressions
+
+`npm run test:publishing` uses Node test fixtures and simulated npm responses,
+without registry access. It covers preserved artifacts, package entry points,
+submission reconciliation, explicit retries, dry-run behavior and completion
+integrity/tag checks. It is included in `test:candidate`, `release:prepare` and
+the release-validation workflow. Successful tests do not validate real token
+permissions or human 2FA approval. See [npm publishing](npm-publishing.md).
+
 ## Assertion Helpers
 
 Helpers that perform Jest assertions should use names beginning with `expect`.

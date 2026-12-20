@@ -1,5 +1,9 @@
 # Release preparation for 2.10.0
 
+Historical preparation record: the registry audit on 2026-12-19 confirmed that
+2.10.0 is already published as `latest`. Future releases follow the
+[local staged publishing procedure](npm-publishing.md).
+
 Prepared on 2026-11-02 without committing or publishing. The candidate adds
 public functionality to 2.9.0, so its package and lockfile metadata use the
 next minor version, 2.10.0. Dependency updates and a fresh complete validation
