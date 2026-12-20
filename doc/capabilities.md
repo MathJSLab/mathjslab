@@ -34,6 +34,11 @@ parity.
 | Changing a live session backend                                               | Supported subset  | `configure` converts live graphs while preserving workspace and aliases; [contract](numeric-sessions.md)                           |
 | Distributed Node performance baselines                                        | Supported subset  | `npm run bench`, `npm run test:bench`; [methodology](performance-benchmarks.md); timing gates opt-in                               |
 
+Linear vector interpolation `interp1(X,V,Xq[,linear[,extrapolation]])` is
+supported on both backends, with query-shape preservation, explicit fill or
+linear extrapolation and strict monotone-node validation. See the
+[interpolation contract](educational-math.md#linear-interpolation-explicit-coordinate-vector-subset).
+
 ## Numerical `eig` contract
 
 The public wrapper accepts real scalars and finite square numeric matrices
@@ -175,8 +180,9 @@ host callbacks.
 
 1. Validate the application in development against the core candidate; see
    [handoff](development-handoff.md).
-2. Extend interpolation and fitting from demonstrated examples, building on the
-   polynomial and sampled-integration subset.
+2. Extend fitting and interpolation beyond the explicit-coordinate linear
+   vector subset documented in [educational math](educational-math.md),
+   building on the polynomial and sampled-integration subset.
 3. Improve direct singular-value estimation, LU scale policies and convergence
    diagnostics; see [numerical reliability](numerical-reliability.md).
 4. Use repeatable performance evidence before optimizing storage, transport or

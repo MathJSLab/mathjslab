@@ -79,6 +79,7 @@ import { CoreFunctions } from './CoreFunctions';
 import { RandomFunctions } from './RandomFunctions';
 import { PolynomialFunctions } from './PolynomialFunctions';
 import { SampledIntegration } from './SampledIntegration';
+import { Interpolation } from './Interpolation';
 import { DiagnosticMessage } from './DiagnosticMessage';
 import { LinearAlgebra } from './LinearAlgebra';
 import { Configuration } from './Configuration';
@@ -6333,7 +6334,7 @@ class Interpreter implements InterpreterInterface {
         for (const [name, entry] of Object.entries(this.randomFunctions.functions)) {
             this.context.defineBuiltInFunction(name, entry.func, false, [], entry.signature);
         }
-        for (const [name, entry] of Object.entries({ ...PolynomialFunctions.functions, ...SampledIntegration.functions })) {
+        for (const [name, entry] of Object.entries({ ...PolynomialFunctions.functions, ...SampledIntegration.functions, ...Interpolation.functions })) {
             this.context.defineBuiltInFunction(name, entry.func, false, [], entry.signature);
         }
         /* Define LinearAlgebra functions */

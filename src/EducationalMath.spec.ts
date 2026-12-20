@@ -161,7 +161,7 @@ describe('Educational polynomials and sampled integration', () => {
         }
     });
 
-    test.each(['polyval(pendingArg(),[1,2])', 'polyder(pendingArg())', 'conv(pendingArg(),[1,2])', 'trapz(pendingArg())', 'cumtrapz(pendingArg())'])(
+    test.each(['polyval(pendingArg(),[1,2])', 'polyder(pendingArg())', 'conv(pendingArg(),[1,2])', 'trapz(pendingArg())', 'cumtrapz(pendingArg())', 'interp1([0,1,2],pendingArg(),0.5)'])(
         'cancels pending argument before writing %s',
         async (expression) => {
             let entered!: () => void;

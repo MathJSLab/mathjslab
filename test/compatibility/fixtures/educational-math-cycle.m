@@ -14,4 +14,9 @@ educationalOk=educationalOk && abs(educationalRomberg-1/3)<1e-12;
 function value=educationalArgument(value), pause(0.001); end
 educationalWaited=trapz(educationalArgument([0,1,3]),educationalArgument([0,2,6]));
 educationalOk=educationalOk && educationalWaited==9;
+educationalOk=educationalOk && isequal(interp1([0,1,3],[0,2,6],[0,0.5,2,3]),[0,1,4,6]);
+educationalOk=educationalOk && isequal(interp1([3,1,0],[6,2,0],[-1,2,4],"linear","extrap"),[-2,4,8]);
+educationalOk=educationalOk && isnan(interp1([0,1],[2,4],-1)) && interp1([0,1],[2,4],2,"linear",7)==7;
+educationalOk=educationalOk && interp1([0,2],[1+i,5+3*i],1)==3+2*i;
+educationalOk=educationalOk && interp1(educationalArgument([0,1]),educationalArgument([2,4]),educationalArgument(0.5))==3;
 educationalOk

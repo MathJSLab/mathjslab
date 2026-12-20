@@ -3,6 +3,14 @@
 All notable changes to this project will be documented in this file. This
 project adheres to [Semantic Versioning](http://semver.org/).
 
+## Unreleased
+
+- Add linear interp1 with explicit monotone vector coordinates, finite
+  real/complex samples, shape-preserving queries, NaN defaults, scalar fill and
+  explicit endpoint extrapolation on number/decimal backends. Reject
+  unsupported forms explicitly; cover precision, empty/N-D shapes, retained
+  arguments and installed consumers. No version bump or publication.
+
 ## 2.10.0
 
 - Fix source coordinates after numeric elementwise operators and transpose:

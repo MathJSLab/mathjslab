@@ -116,7 +116,10 @@ generated Markdown API reference.
   `polyval`, single-polynomial `polyder`, vector `conv`, `trapz` and `cumtrapz`
   use the selected numeric backend. See
   [educational math](doc/educational-math.md) for supported shapes and
-  overloads.
+  overloads. Linear `interp1(X,V,Xq)` supports finite vector samples, strict
+  monotone coordinates, query-shape preservation and explicit
+  fill/extrapolation on both backends; broader interpolation forms are outside
+  this subset.
 - **Numeric sessions.** Select initial arithmetic through
   `createSession({numeric})` or `sessionDefaults.numeric`. User `configure`
   calls can switch live backends while preserving workspace and aliases;
