@@ -123,7 +123,7 @@ const esmComplySettings = {
 module.exports = [
     /* Global configuration. */
     {
-        ignores: ['lib/**', 'node_modules/**', 'res/**', 'script/build/**'],
+        ignores: ['lib/**', 'node_modules/**', 'res/**', 'script/build/**', 'test-results/**'],
     },
     /* TypeScript source code. */
     {

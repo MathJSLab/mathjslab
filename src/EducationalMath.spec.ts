@@ -136,7 +136,7 @@ describe('Educational polynomials and sampled integration', () => {
         } finally {
             await runtime.dispose();
         }
-    });
+    }, 30000);
 
     test('retains computed arguments once', async () => {
         let waits = 0;

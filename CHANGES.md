@@ -5,6 +5,8 @@ project adheres to [Semantic Versioning](http://semver.org/).
 
 ## Unreleased
 
+## 2.11.0
+
 - Add single-output polyfit(X,Y,n) for finite vector observations and a
   nonnegative integer degree below the sample count. Use backend-preserving
   scaled, column-equilibrated pivoted Householder QR; reject insufficient
@@ -15,7 +17,21 @@ project adheres to [Semantic Versioning](http://semver.org/).
   real/complex samples, shape-preserving queries, NaN defaults, scalar fill and
   explicit endpoint extrapolation on number/decimal backends. Reject
   unsupported forms explicitly; cover precision, empty/N-D shapes, retained
-  arguments and installed consumers. No version bump or publication.
+  arguments and installed consumers.
+
+- Replace direct npm publication with a preserved-artifact staged release. Keep
+  preparation and validation local, require maintainer approval with 2FA, and
+  verify the public version, integrity and dist-tag before completion. Support
+  interrupted-release resumption and protected Windows stage-token storage
+  while keeping Git operations explicit and separate.
+
+- Update development dependencies, including Node typings, ESLint integrations,
+  jsdom, formatting tools and the webpack toolchain.
+
+- Compile and check types with native TypeScript 7.1.2 and ts-loader 10 while
+  retaining the TypeScript 6 compatibility API for existing tools. Validate
+  installed declarations with both compilers, use stable webpack module output,
+  and restrict automated dependency updates to declared semver ranges.
 
 ## 2.10.0
 

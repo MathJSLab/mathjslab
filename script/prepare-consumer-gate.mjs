@@ -53,7 +53,6 @@ export async function prepareConsumerGate(consumer) {
             'app-context': path.join(app, 'src/InterpreterRuntime.ts'),
             'markdown-executor': path.join(markdown, 'src/markdown/extensions/mathjslab/browserWorkerExecutor.ts'),
         },
-        experiments: { outputModule: true },
         externalsType: 'module',
         externals: [/^mathjslab(?:\/|$)/u],
         module: {
@@ -63,14 +62,19 @@ export async function prepareConsumerGate(consumer) {
                     use: [
                         {
                             loader: path.resolve('node_modules/ts-loader/index.js'),
-                            options: { configFile: path.resolve('tsconfig.build.json'), transpileOnly: true, onlyCompileBundledFiles: true },
+                            options: {
+                                compiler: '@typescript/native',
+                                configFile: path.resolve('tsconfig.build.json'),
+                                compilerOptions: { rootDir: root },
+                                transpileOnly: true,
+                            },
                         },
                     ],
                 },
             ],
         },
         resolve: { extensions: ['.ts', '.js'], extensionAlias: { '.js': ['.js', '.ts'] } },
-        output: { path: artifacts, filename: '[name].js', library: { type: 'module' } },
+        output: { path: artifacts, filename: '[name].js', library: { type: 'module' }, module: true },
         optimization: { minimize: false },
     });
     try {

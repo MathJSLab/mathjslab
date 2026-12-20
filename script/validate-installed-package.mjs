@@ -40,25 +40,13 @@ const numericProbe =
     'import type { NumericEnvironmentOptions } from "mathjslab/core"; import {createNodeMathJSLabRuntime} from "mathjslab/runtime/node"; const numeric:NumericEnvironmentOptions={engine:"number",complex:{precision:40}}; void createNodeMathJSLabRuntime({sessionDefaults:{numeric}});';
 const typeProbe = path.join(consumer, 'consumer.mts');
 await writeFile(typeProbe, imports + '\n' + numericProbe);
-execFileSync(
-    process.execPath,
-    [
-        'node_modules/typescript/bin/tsc6',
-        '--ignoreConfig',
-        '--noEmit',
-        '--strict',
-        '--skipLibCheck',
-        'false',
-        '--target',
-        'ES2022',
-        '--module',
-        'NodeNext',
-        '--moduleResolution',
-        'NodeNext',
-        typeProbe,
-    ],
-    { stdio: 'inherit' },
-);
+for (const compiler of ['node_modules/typescript/bin/tsc6', 'node_modules/@typescript/native/bin/tsc']) {
+    execFileSync(
+        process.execPath,
+        [compiler, '--ignoreConfig', '--noEmit', '--strict', '--skipLibCheck', 'false', '--target', 'ES2022', '--module', 'NodeNext', '--moduleResolution', 'NodeNext', typeProbe],
+        { stdio: 'inherit' },
+    );
+}
 execFileSync(
     process.execPath,
     [

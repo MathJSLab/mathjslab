@@ -34,7 +34,8 @@ const save = (filename) => {
 const steps = [
     ['publishing', ['run', 'test:publishing']],
     ['types', ['run', 'check:types']],
-    ['types-es2015', ['exec', '--offline', '--', 'tsc', '--project', 'tsconfig.esm.es2015.json', '--noEmit']],
+    ['types-classic', ['run', 'check:types:classic']],
+    ['types-es2015', ['run', 'check:types:es2015']],
     ['api-reference', ['run', 'docs:check']],
     ['cycles', ['run', 'test:circ']],
     ['unit', ['run', 'test:unit']],

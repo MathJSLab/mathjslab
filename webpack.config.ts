@@ -309,9 +309,7 @@ export default (env: any, argv: any): webpack.Configuration[] => {
         config.output!.filename = `mathjslab.${config.name}.${extension}`;
         // @ts-expect-error ignore
         if (config.output.library.type === 'module') {
-            config.experiments = {
-                outputModule: true,
-            };
+            config.output!.module = true;
             // @ts-expect-error ignore
         } else if (config.output.library.type.startsWith('umd')) {
             // @ts-expect-error ignore
@@ -328,6 +326,8 @@ export default (env: any, argv: any): webpack.Configuration[] => {
         config.module.rules[0].test = /\.ts$/;
         // @ts-expect-error ignore
         config.module.rules[0].use.loader = 'ts-loader';
+        // @ts-expect-error ignore
+        config.module.rules[0].use.options.compiler = '@typescript/native';
         // @ts-expect-error ignore
         if (Array.isArray(config.module.rules[0].exclude)) {
             // @ts-expect-error ignore

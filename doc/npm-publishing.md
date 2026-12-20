@@ -9,6 +9,9 @@ commit or push. Existing `git:*` commands, including `git:all:npm:publish`,
 remain explicit operations requiring separate authorization; the latter commits
 and pushes before staging.
 
+For the first planned release, see the
+[2.11.0 runbook](first-staged-release-2.11.0.md).
+
 ## Requirements and account validation
 
 Use npm >=11.15.0 and Node.js >=22.14.0, also satisfying the installed npm
