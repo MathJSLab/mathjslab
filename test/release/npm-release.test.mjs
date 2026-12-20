@@ -3,8 +3,10 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
+import { PassThrough } from 'node:stream';
+import { spawnSync } from 'node:child_process';
 
-import { release, parseOptions, npmCommand } from '../../script/npm-release.mjs';
+import { release, parseOptions, npmCommand, stageSessionCommand, resumeRelease, waitForApproval } from '../../script/npm-release.mjs';
 
 mkdirSync('test-results', { recursive: true });
 const temporary = mkdtempSync(path.resolve('test-results/publishing-tests-'));
@@ -262,10 +264,156 @@ test('npm transport suppresses secret-bearing output and accepts only explicit E
 
 test('main release command has no implicit Git writes or direct publication', () => {
     const pkg = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url)));
-    assert.equal(pkg.scripts['do:all'], 'npm run release:prepare && npm run release:stage');
+    assert.equal(pkg.scripts['do:all'], 'npm run release:prepare && npm run release:resume');
     assert.equal(pkg.scripts['npm:publish'], 'npm run release:stage');
     assert.doesNotMatch(pkg.scripts['release:prepare'], /git:|npm:publish|release:stage/);
     assert.equal(pkg.scripts['release:complete'], 'node script/npm-release.mjs complete');
+    assert.equal(pkg.scripts['release:resume'], 'node script/npm-release.mjs resume');
+});
+
+test('Windows credential adapter is automatic, bounded and not required on other platforms', () => {
+    const stage = stageSessionCommand({ command: 'stage', dryRun: true }, 'win32', {});
+    assert.equal(stage.executable, 'pwsh');
+    assert.ok(stage.args.includes('-DryRun'));
+    assert.ok(stage.args.includes('stage'));
+    assert.ok(stage.args.some((arg) => arg.endsWith('npm-stage-run.ps1')));
+    assert.equal(stageSessionCommand({ command: 'pack' }, 'win32', {}), null);
+    assert.equal(stageSessionCommand({ command: 'stage' }, 'linux', {}), null);
+    assert.equal(stageSessionCommand({ command: 'stage' }, 'darwin', {}), null);
+    assert.equal(stageSessionCommand({ command: 'resume' }, 'win32', { MATHJSLAB_NPM_STAGE_SESSION: '1' }), null);
+    assert.ok(stageSessionCommand({ command: 'resume', retry: true }, 'win32', {}).args.includes('-Retry'));
+});
+
+test('resume stages, waits for human approval and then verifies public availability', async () => {
+    const order = [];
+    const state = await resumeRelease(
+        { command: 'resume' },
+        {
+            interactive: true,
+            run: (options) => {
+                order.push(options.command);
+                return options.command === 'stage' ? 'pending' : 'published';
+            },
+            wait: async () => {
+                order.push('human approval');
+            },
+        },
+    );
+    assert.equal(state, 'published');
+    assert.deepEqual(order, ['stage', 'human approval', 'complete']);
+});
+
+test('resume never stages noninteractively and dry-run never waits for approval', async () => {
+    let commands = 0;
+    await assert.rejects(
+        resumeRelease(
+            { command: 'resume' },
+            {
+                interactive: false,
+                run: () => {
+                    commands++;
+                },
+            },
+        ),
+        /interactive terminal/,
+    );
+    assert.equal(commands, 0);
+    assert.equal(
+        await resumeRelease(
+            { command: 'resume', dryRun: true },
+            {
+                interactive: false,
+                run: (options) => {
+                    assert.equal(options.command, 'stage');
+                    assert.equal(options.dryRun, true);
+                    return 'dry-run';
+                },
+                wait: async () => {
+                    assert.fail('Dry-run must not request approval');
+                },
+            },
+        ),
+        'dry-run',
+    );
+});
+
+test('resume confirms an already published artifact without another approval prompt', async () => {
+    assert.equal(
+        await resumeRelease(
+            { command: 'resume' },
+            {
+                interactive: true,
+                run: () => 'published',
+                wait: async () => {
+                    assert.fail('Published artifact must not require another approval');
+                },
+            },
+        ),
+        'published',
+    );
+});
+
+test('interrupted approval and a version still pending cannot complete the release', async () => {
+    const interrupted = [];
+    await assert.rejects(
+        resumeRelease(
+            { command: 'resume' },
+            {
+                interactive: true,
+                run: (options) => {
+                    interrupted.push(options.command);
+                    return 'pending';
+                },
+                wait: async () => {
+                    throw Error('User interrupted approval wait');
+                },
+            },
+        ),
+        /interrupted approval/,
+    );
+    assert.deepEqual(interrupted, ['stage']);
+    await assert.rejects(
+        resumeRelease(
+            { command: 'resume' },
+            {
+                interactive: true,
+                run: (options) => {
+                    if (options.command === 'complete') throw Error('Release is still pending approval');
+                    return 'pending';
+                },
+                wait: async () => {},
+            },
+        ),
+        /still pending/,
+    );
+});
+
+test('approval wait accepts ENTER and rejects terminal EOF', async () => {
+    const input = new PassThrough();
+    const output = new PassThrough();
+    const approval = waitForApproval(input, output);
+    input.end('\n');
+    await approval;
+    const closedInput = new PassThrough();
+    const interrupted = waitForApproval(closedInput, new PassThrough());
+    closedInput.end();
+    await assert.rejects(interrupted, /interrupted/);
+});
+
+test('CLI resume refuses a noninteractive terminal before any npm operation', () => {
+    const marker = path.join(temporary, 'unexpected-npm-call');
+    const fakeNpm = path.join(temporary, 'no-network.cjs');
+    writeFileSync(fakeNpm, `require('node:fs').writeFileSync(${JSON.stringify(marker)}, 'called'); process.exit(1);`);
+    const result = spawnSync(process.execPath, ['script/npm-release.mjs', 'resume'], {
+        cwd: new URL('../../', import.meta.url),
+        env: { ...process.env, npm_execpath: fakeNpm, MATHJSLAB_NPM_STAGE_SESSION: '1', npm_config_dry_run: 'false', NPM_CONFIG_DRY_RUN: 'false' },
+        encoding: 'utf8',
+        windowsHide: true,
+        timeout: 10000,
+    });
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /interactive terminal/);
+    assert.equal(existsSync(marker), false);
 });
 
 test('repeated release flags are rejected before running npm', () => {

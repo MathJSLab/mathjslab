@@ -1,11 +1,13 @@
 # Local npm staged publishing
 
 The release has two phases: prepare and submit locally, then verify publication
-after a maintainer approves on npmjs.com with 2FA. There is no approval
-polling. The scripts never approve, reject, change account security, create Git
-tags or GitHub releases. `do:all` no longer commits or pushes. Existing `git:*`
-commands, including `git:all:npm:publish`, remain explicit operations requiring
-separate authorization; the latter commits and pushes before staging.
+after a maintainer approves on npmjs.com with 2FA. `npm run do:all` combines
+the phases in one terminal command, pausing for human approval before
+verification. There is no approval polling. The scripts never approve, reject,
+change account security, create Git tags or GitHub releases. `do:all` does not
+commit or push. Existing `git:*` commands, including `git:all:npm:publish`,
+remain explicit operations requiring separate authorization; the latter commits
+and pushes before staging.
 
 ## Requirements and account validation
 
@@ -14,20 +16,25 @@ CLI's own Node engine requirement. The audited npm 12.2.0 requires
 `^22.22.2 || ^24.15.0 || >=26.0.0`; Node 26.12.1 is compatible. These are
 release tool requirements, separate from the package's consumer engines.
 
-Before creating a replacement token, sign in as `sergiolindau` on a physical
-device with a usable security key/passkey. Confirm package write access, 2FA
-enabled, an actual successful authentication challenge, and saved recovery
-codes. An already-open session or CLI `whoami` alone does not validate 2FA.
-Consider a second independent authenticator. Do not send passwords, tokens,
-OTPs or recovery codes through chat, command arguments or screenshots. Using a
-recovery code triggers a 72-hour security hold that prevents publishing and
-token creation. Do not use recovery codes for routine approval.
+Before creating a replacement token, sign in as `sergiolindau` in a browser
+with a usable security key/passkey. Confirm package write access, 2FA enabled,
+an actual successful authentication challenge, and saved recovery codes. An
+already-open session or CLI `whoami` alone does not validate 2FA. Consider a
+second independent authenticator. Do not send passwords, tokens, OTPs or
+recovery codes through chat, command arguments or screenshots. Using a recovery
+code triggers a 72-hour security hold that prevents publishing and token
+creation. Do not use recovery codes for routine approval.
 
-The VM can upload with its token while the physical device approves directly on
-npmjs.com, avoiding cross-device Bluetooth authentication in the VM. Review the
-package/version/tag and artifact before approval. A successful protected token
-creation validates an administrative challenge; approving an actual release
-still needs separate validation and explicit authorization.
+The VM can upload with its token while another browser approves directly on
+npmjs.com, avoiding cross-device Bluetooth authentication in the VM. The tested
+setup uses VM-01 for token-based operations and Chrome on DESKTOP-01 (Debian),
+accessed through RDP, for passkey authentication. The successful login
+validates the authenticator; publication approval still needs a real authorized
+release. No vTPM or ESXi infrastructure change is required for this
+arrangement. Review the package/version/tag and artifact before approval. A
+successful protected token creation validates an administrative challenge;
+approving an actual release still needs separate validation and explicit
+authorization.
 
 ## Stage-only token and Windows configuration
 
@@ -49,39 +56,87 @@ registry=https://registry.npmjs.org/
 //registry.npmjs.org/:_authToken=${NPM_TOKEN}
 ```
 
-Select it only in the release PowerShell session, saving the previous
-selection:
+### Persistent protected storage on VM-01
+
+The Windows-only helper `script/npm-stage-session.ps1` saves a SecureString
+using Windows DPAPI through `Export-Clixml`. Its dedicated directory grants
+access only to the current Windows user. The protected file is
+`%LOCALAPPDATA%\MathJSLab\npm-stage\token.clixml`, outside the repository.
+DPAPI binds the saved credential to that Windows user and machine; copying this
+file to Debian or another Windows installation does not transfer access.
+[Microsoft documents this behavior](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.utility/export-clixml).
+
+In the PowerShell window where the new stage-only token has already passed
+`npm whoami` and `npm stage list`, save it without pasting it again:
 
 ```powershell
-$previousNpmUserconfig = $env:NPM_CONFIG_USERCONFIG
-$env:NPM_CONFIG_USERCONFIG = Join-Path $env:USERPROFILE '.npmrc-stage'
-$releaseSecret = Read-Host 'Stage-only npm token' -AsSecureString
-$env:NPM_TOKEN = [System.Net.NetworkCredential]::new('', $releaseSecret).Password
-Remove-Variable releaseSecret
+.\script\npm-stage-session.ps1 -Action Save -FromEnvironment
 ```
 
-The prompt keeps the value out of command history. The process environment is
-still sensitive and inherited by child processes. Do not print it, run verbose
-environment diagnostics, or persist the plaintext token using `setx`. For
-persistence without another dependency, Windows PowerShell can store a
-SecureString using `Export-Clixml` outside the checkout, protected with Windows
-DPAPI for that user on that machine, then load it with `Import-Clixml` and
-populate the session variable. Protect the file with user-only ACLs; this does
-not protect against processes already running as that user. A password manager
-already in use is also suitable. Keep the source token in a secure vault for
-rotation/recovery, never in a versioned file.
+This refuses capture unless `NPM_CONFIG_USERCONFIG` selects the separate stage
+configuration, verifies encryption/decryption locally, and refuses to overwrite
+existing storage. It neither runs npm nor verifies token permissions itself;
+save the token already validated for this workflow. If the token is not loaded,
+omit `-FromEnvironment` and paste it only into the helper's hidden prompt.
+Never put the literal token in command arguments.
 
-After the session, clear the token and restore the previous userconfig:
+Close that terminal and open a fresh PowerShell 7 session under the same
+Windows user. For diagnostics with ordinary npm commands, load the credential
+in the current terminal with:
 
 ```powershell
-Remove-Item Env:NPM_TOKEN -ErrorAction SilentlyContinue
-if ($null -ne $previousNpmUserconfig) {
-    $env:NPM_CONFIG_USERCONFIG = $previousNpmUserconfig
-} else {
-    Remove-Item Env:NPM_CONFIG_USERCONFIG -ErrorAction SilentlyContinue
-}
-Remove-Variable previousNpmUserconfig
+.\script\npm-stage-session.ps1 -Action Enter
+npm whoami --fetch-retries=0 --fetch-timeout=15000 --logs-max=0
+npm stage list mathjslab --json --fetch-retries=0 --fetch-timeout=15000 --logs-max=0
 ```
+
+Run the helper directly in the current PowerShell process. Using `npm run`,
+`pwsh -File` in a child process, or another terminal to enter the session
+cannot populate the parent shell's environment. `Enter` sets only process
+variables: `NPM_TOKEN`, `NPM_CONFIG_USERCONFIG` and `NODE_USE_SYSTEM_CA=1`. It
+does not edit PowerShell profiles or persistent user/machine environment
+variables. Loading is deliberate per release session; the token need not be
+pasted again. This manual step is optional during releases: the Node release
+entry point automatically invokes `script/npm-stage-run.ps1` on Windows for
+`release:stage`, `release:resume` and `release:complete`. The adapter loads the
+saved credential, runs the Node command with it, restores its previous
+environment and returns the command's exit code. The secret is inherited by the
+child process, never printed or passed as a command argument. It cannot leak a
+changed environment back into the VSCode terminal. A missing/corrupt credential
+stops the command instead of falling back to the original token.
+
+This adapter is needed only for the chosen Windows DPAPI storage. On Linux and
+macOS the release entry point runs directly with standard npm authentication
+configured for that platform; PowerShell and the Windows credential file are
+not required. The `package.json` release commands remain Node/npm commands.
+
+When finished, restore all three previous process values with:
+
+```powershell
+.\script\npm-stage-session.ps1 -Action Leave
+```
+
+Repeated `Enter` preserves the first environment snapshot for `Leave`. Closing
+the terminal also ends the loaded session. `-Action Status` reports existence
+and session flags without exposing the token. Original `.npmrc` files and the
+original npm token are never modified. To rotate only the stored stage token,
+first load/validate its replacement, then deliberately use
+`-Action Save -FromEnvironment -Replace`; no remote token is revoked by this
+helper. Local persistence does not extend the npm token's expiration date.
+
+The token is plaintext in the process environment while loaded and is inherited
+by child processes. Do not print it, dump the environment, or persist it using
+`setx`. DPAPI and directory ACLs do not protect it from malicious processes
+already running as the same user or from a compromised VM. Keep the token in a
+secure vault for recovery if the Windows profile or VM is lost; retain the
+original npm credential until the complete staged workflow has been validated.
+
+Run `npm run test:stage-session` on Windows for isolated tests with dummy
+credentials: DPAPI round trip, restricted ACLs, cross-session loading, safe
+replacement, restoration, child-adapter success/failure and failures. These
+tests execute no npm registry commands and do not use the real token. The
+helper does not weaken execution policy; if the host blocks a script, inspect
+that error rather than disabling policy globally.
 
 Configuration precedence is CLI, `npm_config_*` environment, project `.npmrc`,
 user config, global config, built-in defaults. The selected userconfig
@@ -94,8 +149,9 @@ In the audited VM, ordinary Node TLS validation failed while using the Windows
 CA store succeeded. Where this applies, set `NODE_USE_SYSTEM_CA=1` for the
 release session, restoring its prior value afterwards. Keep `strict-ssl`
 enabled; never use `NODE_TLS_REJECT_UNAUTHORIZED=0`. Verify the CA trust policy
-with the machine administrator if necessary. No persistent TLS or credential
-change is made by the release scripts.
+with the machine administrator if necessary. The release scripts do not change
+persistent TLS settings; only the explicit storage helper saves a
+DPAPI-protected credential.
 
 ## Preparation, submission and approval
 
@@ -115,8 +171,31 @@ installed-package release validation, packs the tarball and stops the build
 chronometer. It updates dependencies, downloads resources and rewrites
 source/docs/configuration as the original preparation did; it is not a harmless
 audit or a resume command. It does not commit or push. `do:all` then runs
-`release:stage` and ends in an explicit awaiting-approval state. Its zero exit
-code means successful submission, not a publicly available version.
+`release:resume`, which stages the preserved artifact and displays its stage
+ID. It pauses in the VSCode terminal while the maintainer reviews and approves
+on npmjs.com using DESKTOP-01. Once approval is complete, press ENTER in that
+same terminal. This performs one registry verification and succeeds only when
+the version, integrity and tag match. ENTER does not approve or bypass 2FA. If
+approval is still pending or the read fails, the command stops unsuccessfully;
+it does not poll, approve automatically, or rebuild/re-upload the artifact.
+
+The recurring release flow requires no separate PowerShell command on VM-01:
+only `npm run do:all`, the human browser approval and ENTER. Credential saving
+is a one-time setup, repeated only when rotating the token. Build/preparation
+runs before the automatic Windows credential adapter is launched. Git remains
+explicitly separate by maintainer preference, using the existing `git:*`
+scripts; invoking `do:all` does not authorize or run those Git operations.
+
+| Script                          | Purpose                                                                     |
+| ------------------------------- | --------------------------------------------------------------------------- |
+| `do:all`                        | Existing preparation, staging, human-approval pause and public verification |
+| `release:prepare`               | Existing preparation/tests and preservation of the tarball; no upload       |
+| `release:resume`                | Stage/reconcile the preserved artifact, pause and verify; no rebuild        |
+| `release:stage` / `npm:publish` | Stage/reconcile only; success can mean awaiting approval                    |
+| `release:complete`              | Verify public version, integrity and tag only                               |
+| `release:pack`                  | Preserve already built/tested artifacts                                     |
+| `git:all`                       | Explicit Git add, commit and push                                           |
+| `git:all:npm:publish`           | Existing explicit Git operations followed by staging only                   |
 
 For an already built and tested candidate, pack separately:
 
@@ -154,7 +233,25 @@ human rejection and a newly prepared submission.
 
 ## Completion and interrupted releases
 
-After approval, run:
+For the one-command flow, approve in the browser and press ENTER in the waiting
+terminal. If interrupted, continue without preparation or another manual
+credential load:
+
+```powershell
+npm run release:resume
+```
+
+It reuses the same artifact and reconciles with npm. If already published with
+matching integrity/tag, it succeeds without prompting again. If still staged,
+it pauses again for approval. Ctrl+C or terminal EOF interrupts the wait and
+leaves the preserved release available for resume. An interactive terminal is
+required before `release:resume` can stage anything. For noninteractive
+automation, keep the two explicit phases, `release:stage` and
+`release:complete`, with human approval between them.
+`release:resume --dry-run` does not wait for approval and is allowed
+noninteractively.
+
+For the separate-phase flow, after browser approval run:
 
 ```powershell
 npm run release:complete
@@ -210,6 +307,42 @@ permitted without registry writes. A successful real upload, 2FA approval and
 final verification are still required before retiring the original token; each
 needs the relevant explicit authorization. Account/package security settings
 remain unchanged.
+
+## Migration acceptance status (2026-12-20)
+
+The configuration and validation that do not write to npm are complete:
+
+- The maintainer confirmed `sergiolindau` and 2FA enabled for authorization and
+  publishing. Passkey/PIN authentication succeeded in Chrome on DESKTOP-01
+  (Debian), accessed through RDP.
+- The maintainer created the package-restricted stage-only token and confirmed
+  `npm whoami` returns `sergiolindau` and `npm stage list mathjslab --json`
+  returns `[]` from VM-01.
+- After saving the token with the Windows helper, the maintainer repeated those
+  queries successfully in a fresh PowerShell session without pasting the token.
+  The original token and original user `.npmrc` remain preserved.
+- The Windows storage tests passed 13 checks using fictitious credentials,
+  including DPAPI protection, restricted permissions, loading in a new process,
+  replacement, failure handling and restoration of the prior environment.
+- The publishing tests cover the approval pause, interruption, noninteractive
+  refusal and Windows adapter selection, as well as the registry states. An
+  official CLI pack/stage dry-run also passed offline, without credentials or
+  lifecycle scripts, and returned no stage ID. `--force` was used only together
+  with `--dry-run=true` and `--offline` to inspect the already-published
+  version; it is not part of the release procedure.
+
+No package version was changed for migration validation. The last registry
+queries reported `latest=2.10.0`, `beta=1.7.0-b1` and no pending stages.
+Preserved local 2.10.0 artifacts must not be treated as a new release or used
+to overwrite the published package.
+
+Live acceptance remains pending until the next explicitly authorized release:
+successful upload with the stage-only token, human review and 2FA approval on
+DESKTOP-01, then successful `release:complete` verification against the exact
+preserved tarball and dist-tag. Dry-run and read access cannot prove these
+operations. Do not retire the original token before that acceptance and a
+separate authorization to revoke it. Record the stage token's actual expiration
+date in the maintainer's private release calendar and renew it before expiry.
 
 ## Official references checked on 2026-12-19
 

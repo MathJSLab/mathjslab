@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { createInterface } from 'node:readline';
 
 const registry = 'https://registry.npmjs.org/';
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -47,10 +48,11 @@ export function npmCommand(args, { cwd = root, json = true, allowMissing = false
 
 export function parseOptions(args) {
     const [command, ...rest] = args;
-    if (!['pack', 'stage', 'complete'].includes(command)) throw Error('Usage: npm run release:pack [-- --tag <tag>] | release:stage [-- --dry-run|--retry] | release:complete');
+    if (!['pack', 'stage', 'complete', 'resume'].includes(command))
+        throw Error('Usage: npm run release:pack [-- --tag <tag>] | release:stage [-- --dry-run|--retry] | release:complete | release:resume [-- --dry-run|--retry]');
     const options = {
         command,
-        dryRun: command === 'stage' && [process.env.npm_config_dry_run, process.env.NPM_CONFIG_DRY_RUN].some((value) => value === 'true' || value === '1'),
+        dryRun: ['stage', 'resume'].includes(command) && [process.env.npm_config_dry_run, process.env.NPM_CONFIG_DRY_RUN].some((value) => value === 'true' || value === '1'),
         retry: false,
     };
     const seen = new Set();
@@ -58,8 +60,8 @@ export function parseOptions(args) {
         if (seen.has(rest[i])) throw Error('Unsupported or repeated release option.');
         seen.add(rest[i]);
         if (rest[i] === '--tag' && command === 'pack' && !options.tag) options.tag = rest[++i];
-        else if (rest[i] === '--dry-run' && command === 'stage') options.dryRun = true;
-        else if (rest[i] === '--retry' && command === 'stage') options.retry = true;
+        else if (rest[i] === '--dry-run' && ['stage', 'resume'].includes(command)) options.dryRun = true;
+        else if (rest[i] === '--retry' && ['stage', 'resume'].includes(command)) options.retry = true;
         else throw Error('Unsupported or repeated release option.');
     }
     if (rest.includes('--tag') && !options.tag) throw Error('--tag requires a value.');
@@ -154,6 +156,7 @@ function verifyPackedTargets(pkg, files) {
 // The tarball and receipt are the only local release state. npm remains the
 // authority for publication and pending stages; there is no approval polling.
 export function release(options, { directory = root, run = npmCommand, log = console.log } = {}) {
+    if (!['pack', 'stage', 'complete'].includes(options.command)) throw Error('Use resumeRelease for the interactive resume workflow.');
     options = { dryRun: false, retry: false, ...options };
     const pkg = JSON.parse(readFileSync(path.join(directory, 'package.json'), 'utf8'));
     validatePackage(pkg);
@@ -238,9 +241,71 @@ export function release(options, { directory = root, run = npmCommand, log = con
     return 'pending';
 }
 
+// Windows DPAPI requires PowerShell. Keep that adapter out of package.json and
+// let other platforms use their established npm authentication configuration.
+export function stageSessionCommand(options, platform = process.platform, environment = process.env) {
+    if (platform !== 'win32' || options.command === 'pack' || environment.MATHJSLAB_NPM_STAGE_SESSION === '1') return null;
+    return {
+        executable: 'pwsh',
+        args: [
+            '-NoProfile',
+            '-File',
+            path.join(root, 'script', 'npm-stage-run.ps1'),
+            '-NodePath',
+            process.execPath,
+            '-Command',
+            options.command,
+            ...(options.dryRun ? ['-DryRun'] : []),
+            ...(options.retry ? ['-Retry'] : []),
+        ],
+    };
+}
+
+export function waitForApproval(input = process.stdin, output = process.stdout) {
+    const terminal = createInterface({ input, output });
+    return new Promise((resolve, reject) => {
+        let answered = false;
+        terminal.once('line', () => {
+            answered = true;
+            terminal.close();
+            resolve();
+        });
+        terminal.once('SIGINT', () => terminal.close());
+        terminal.once('close', () => {
+            if (!answered) reject(Error('Approval wait interrupted. The preserved artifact can be resumed with npm run release:resume.'));
+        });
+        terminal.setPrompt('Review and approve on npmjs.com with 2FA (DESKTOP-01), then press ENTER here to verify. Ctrl+C stops safely.\n');
+        terminal.prompt();
+    });
+}
+
+export async function resumeRelease(options, { run = release, wait = waitForApproval, interactive = Boolean(process.stdin.isTTY && process.stdout.isTTY) } = {}) {
+    if (!options.dryRun && !interactive) throw Error('release:resume requires an interactive terminal before staging. Use release:stage and release:complete separately for automation.');
+    const state = run({ ...options, command: 'stage' });
+    if (options.dryRun || state === 'published') return state;
+    if (state !== 'pending') throw Error('Unexpected staging state; completion stopped.');
+    await wait();
+    // Pressing ENTER only requests a registry read. It never approves a stage.
+    const completed = run({ command: 'complete' });
+    if (completed !== 'published') throw Error('Publication was not confirmed; release completion stopped.');
+    return completed;
+}
+
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
     try {
-        release(parseOptions(process.argv.slice(2)));
+        const options = parseOptions(process.argv.slice(2));
+        if (options.command === 'resume' && !options.dryRun && !(process.stdin.isTTY && process.stdout.isTTY))
+            throw Error('release:resume requires an interactive terminal before staging. Use release:stage and release:complete separately for automation.');
+        const session = stageSessionCommand(options);
+        if (session) {
+            const child = spawnSync(session.executable, session.args, { cwd: root, stdio: 'inherit', windowsHide: true });
+            if (child.error || child.status === null) throw Error('Could not run the Windows stage-token adapter. PowerShell 7 and the saved stage token are required.');
+            process.exitCode = child.status;
+        } else if (options.command === 'resume') {
+            await resumeRelease(options);
+        } else {
+            release(options);
+        }
     } catch (error) {
         console.error(error.message);
         process.exitCode = 1;
