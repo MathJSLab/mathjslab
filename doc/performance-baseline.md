@@ -67,6 +67,8 @@ those transitions and their native values/frames before assuming that changing
 kernels were not modified by the benchmark milestone.
 
 The subsequent [numeric session contract](numeric-sessions.md) closes this
-unsafe transition with explicit creation options and rejection of live backend
-changes, and fixes the shared parser-factory binding across sessions. The
-measurements above remain historical observations of the prior distribution.
+unsafe transition with explicit creation options and supported live backend
+conversion preserving workspace and aliases, and fixes the shared
+parser-factory binding across sessions. Conversion to number can lose
+precision. The measurements above remain historical observations of the prior
+distribution.
