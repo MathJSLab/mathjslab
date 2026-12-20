@@ -5,6 +5,12 @@ project adheres to [Semantic Versioning](http://semver.org/).
 
 ## Unreleased
 
+- Add single-output polyfit(X,Y,n) for finite vector observations and a
+  nonnegative integer degree below the sample count. Use backend-preserving
+  scaled, column-equilibrated pivoted Householder QR; reject insufficient
+  numerical rank and unsupported forms explicitly. Cover least-squares
+  residuals, decimal distinctions, scales, retained arguments and consumers.
+
 - Add linear interp1 with explicit monotone vector coordinates, finite
   real/complex samples, shape-preserving queries, NaN defaults, scalar fill and
   explicit endpoint extrapolation on number/decimal backends. Reject

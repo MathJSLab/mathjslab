@@ -56,6 +56,18 @@ are not cryptographic, and the numeric backend's `crypto` setting does not
 change the language generator. `randn`, `randperm` and parallel substreams are
 not introduced by this milestone.
 
+## Polynomial least-squares boundary
+
+Single-output `polyfit` uses a scaled, column-equilibrated Vandermonde with
+pivoted Householder QR and backend arithmetic. It rejects insufficient
+numerical rank at a dimension/precision-dependent threshold; this is not an
+SVD-based rank certificate. It never uses normal equations. No centering,
+statistics/covariance outputs or rank-deficient fallback are exposed.
+Raw-coordinate coefficient restoration and polynomial extrapolation can be
+ill-conditioned even after a fit succeeds. See the
+[precise fitting contract](educational-math.md#polynomial-least-squares-single-output-vector-subset)
+for domain, threshold and range limits.
+
 ## Precision is a property of each algorithm
 
 [Decimal.js precision](https://mikemcl.github.io/decimal.js/#precision)

@@ -8,6 +8,7 @@ import { FunctionValidation } from '../../src/FunctionValidation';
 import { Interpreter } from '../../src/Interpreter';
 import { LinearAlgebra } from '../../src/LinearAlgebra';
 import { Interpolation } from '../../src/Interpolation';
+import { PolynomialFitting } from '../../src/PolynomialFitting';
 import { CharString } from '../../src/CharString';
 import { Complex } from '../../src/Complex';
 import { MultiArray } from '../../src/MultiArray';
@@ -24,6 +25,7 @@ const modules: Array<{
     { name: 'CoreFunctions', functions: CoreFunctions.functions },
     { name: 'LinearAlgebra', functions: LinearAlgebra.functions },
     { name: 'Interpolation', functions: Interpolation.functions },
+    { name: 'PolynomialFitting', functions: PolynomialFitting.functions },
 ];
 
 const asArray = <T>(value: T | T[] | undefined): T[] => {

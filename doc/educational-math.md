@@ -74,6 +74,70 @@ cancelling during an argument wait leaves its pending assignment untouched.
 Completed effects are not rolled back. These functions do not accept an
 integrand callback and are not adaptive quadrature.
 
+## Polynomial least squares (single-output vector subset)
+
+`p = polyfit(X,Y,n)` fits an unweighted degree-n polynomial to paired
+observations, minimizing the sum of squared residual magnitudes. Coefficients
+are returned in descending powers of the original X coordinate, compatible with
+`polyval(p,X)`. There is exactly one output: a 1-by-(n+1) row vector, with a
+scalar canonical result for n=0. Introspection reports nargin=3 and nargout=1.
+
+X and Y must be nonempty numeric/logical row or column vectors of equal length;
+their orientations may differ. X must be real and finite. Y may be real or
+complex, with finite components. n must be a real finite nonnegative integer
+scalar of class double and satisfy `n < numel(X)`. Scalar X/Y are accepted for
+n=0; a degree-zero fit is the sample mean of Y. Inputs are not changed. Sample
+order is retained, and X need not be sorted. Repeated X values are ordinary
+repeated observations, provided the design has sufficient numerical rank (for
+example, degree one still needs two distinct locations).
+
+Examples: `polyfit([0,1,2],[1,4,9],2)` approximates `[1,2,1]`;
+`polyfit(0:3,[1,2,2,4],1)` approximates `[0.9,0.9]`. Coefficients are not
+rounded to exact integers or artificially zeroed. For noisy data, tests check
+known coefficients and residual orthogonality, not exact interpolation.
+
+The implementation divides X by its largest absolute value (one if all zero),
+forms a descending Vandermonde, equilibrates each design column to unit 2-norm
+and scales Y by its largest absolute real/imaginary component (one if all
+zero). Pivoted Householder QR reuses LAPACK larfg/larf, applies reflectors to
+the RHS without constructing Q, solves the triangular system and undoes the
+permutation and scales. It does not form normal equations or center X.
+
+All data arithmetic, norms, comparisons and solves use the selected number or
+decimal backend. Only validated degree, dimensions and indices use JavaScript
+numbers. The rank threshold on the column-equilibrated design is
+`max(numel(X),n+1)*u`, where u is Number.EPSILON for number and
+`10^(1-precision)` for decimal. Each largest remaining column-tail norm must
+exceed that threshold. This heuristic is independent of precisionCompare; it is
+not an SVD rank certificate or a condition-number estimate.
+
+Rank-deficient or insufficiently resolved designs raise an explicit error,
+instead of issuing a warning and returning an arbitrary lower-degree or
+minimum-norm fit. A number session can reject coordinates that remain distinct
+and resolvable in a sufficiently precise decimal session. Scaling helps avoid
+raw Vandermonde-power overflow, but close large-offset nodes, high degrees,
+extreme scaling and restoration of raw coefficients remain ill-conditioned.
+Nonfinite intermediate norms, solved coefficients or coefficient-restoration
+steps raise a numerical-range error; underflow and rounding retain backend
+limits. Even some mathematically representable raw coefficients can fail due to
+intermediate range limits. Decimal precision does not certify that many correct
+coefficient digits or accurate extrapolation.
+
+This subset rejects empty or matrix/N-D observations, complex X, nonfinite
+samples, invalid or logical/vector degree masks, n>=numel(X), extra inputs,
+weights, normalization flags and multiple outputs (including S and mu). It
+provides no covariance, confidence intervals, residual statistics, automatic
+degree selection or rank-deficient fallback. The broader
+[MATLAB](https://www.mathworks.com/help/matlab/ref/polyfit.html) and
+[Octave](https://docs.octave.org/latest/Polynomial-Interpolation.html) APIs
+contain additional forms; the rules here define this package's subset.
+
+The numerical fit is indivisible. Argument evaluation uses the retained
+execution path: arguments execute once in order across waits, and cancellation
+during an argument wait leaves the pending coefficient destination unchanged.
+Rank/validation failures likewise skip its assignment; already completed
+argument effects are not rolled back.
+
 ## Linear interpolation (explicit-coordinate vector subset)
 
 Supported forms return one output. Built-in introspection reports
@@ -142,6 +206,13 @@ and boundary rules, finite extreme coordinates, exact-knot copying,
 non-mutation, rejection domains and retained argument order. The educational
 fixture also includes interpolation for installed-package consumers; the shared
 educational suite checks cancellation during an interpolation argument.
+
+`PolynomialFitting.spec.ts` covers exact and noisy least squares, residual
+orthogonality, descending coefficient/permutation recovery, repeats, complex
+observations, both backends, decimal-only distinctions, extreme scales, rank
+errors, input preservation and retained arguments. The shared educational suite
+checks fit-argument cancellation; the installed educational fixture includes
+real/complex fitting and waits.
 
 The polynomial/integration contracts were checked against the primary
 references for

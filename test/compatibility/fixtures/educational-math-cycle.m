@@ -19,4 +19,10 @@ educationalOk=educationalOk && isequal(interp1([3,1,0],[6,2,0],[-1,2,4],"linear"
 educationalOk=educationalOk && isnan(interp1([0,1],[2,4],-1)) && interp1([0,1],[2,4],2,"linear",7)==7;
 educationalOk=educationalOk && interp1([0,2],[1+i,5+3*i],1)==3+2*i;
 educationalOk=educationalOk && interp1(educationalArgument([0,1]),educationalArgument([2,4]),educationalArgument(0.5))==3;
+educationalFit=polyfit([0,1,2,3],[1,2,2,4],1);
+educationalOk=educationalOk && all(abs(educationalFit-[0.9,0.9])<1e-11);
+educationalFit=polyfit(educationalArgument([0,1,2]),educationalArgument([1,4,9]),educationalArgument(2));
+educationalOk=educationalOk && all(abs(educationalFit-[1,2,1])<1e-11);
+educationalFit=polyfit([-1,0,1],[-1-i,1+i,3+3*i],1);
+educationalOk=educationalOk && all(abs(educationalFit-[2+2*i,1+i])<1e-11);
 educationalOk

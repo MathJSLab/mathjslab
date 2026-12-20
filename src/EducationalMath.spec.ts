@@ -161,33 +161,38 @@ describe('Educational polynomials and sampled integration', () => {
         }
     });
 
-    test.each(['polyval(pendingArg(),[1,2])', 'polyder(pendingArg())', 'conv(pendingArg(),[1,2])', 'trapz(pendingArg())', 'cumtrapz(pendingArg())', 'interp1([0,1,2],pendingArg(),0.5)'])(
-        'cancels pending argument before writing %s',
-        async (expression) => {
-            let entered!: () => void;
-            const waiting = new Promise<void>((resolve) => {
-                entered = resolve;
-            });
-            const runtime = createInProcessMathJSLabRuntime({
-                host: {
-                    request: async () => {
-                        entered();
-                        return await new Promise(() => {});
-                    },
+    test.each([
+        'polyval(pendingArg(),[1,2])',
+        'polyder(pendingArg())',
+        'conv(pendingArg(),[1,2])',
+        'trapz(pendingArg())',
+        'cumtrapz(pendingArg())',
+        'interp1([0,1,2],pendingArg(),0.5)',
+        'polyfit([0,1,2],pendingArg(),1)',
+    ])('cancels pending argument before writing %s', async (expression) => {
+        let entered!: () => void;
+        const waiting = new Promise<void>((resolve) => {
+            entered = resolve;
+        });
+        const runtime = createInProcessMathJSLabRuntime({
+            host: {
+                request: async () => {
+                    entered();
+                    return await new Promise(() => {});
                 },
-            });
-            try {
-                const session = await runtime.createSession();
-                await session.execute('global argCalls; argCalls=0; destination=99; completed=7; function x=pendingArg(), global argCalls; argCalls+=1; pause(999); x=[1,2,3]; end;');
-                const controller = new AbortController();
-                const pending = session.execute(`destination=${expression};`, { signal: controller.signal });
-                await waiting;
-                controller.abort();
-                expect((await pending).status).toBe('cancelled');
-                expect((await session.execute('[destination,completed,argCalls]')).outputs[0]).toMatchObject({ text: '[99,7,1]\n' });
-            } finally {
-                await runtime.dispose();
-            }
-        },
-    );
+            },
+        });
+        try {
+            const session = await runtime.createSession();
+            await session.execute('global argCalls; argCalls=0; destination=99; completed=7; function x=pendingArg(), global argCalls; argCalls+=1; pause(999); x=[1,2,3]; end;');
+            const controller = new AbortController();
+            const pending = session.execute(`destination=${expression};`, { signal: controller.signal });
+            await waiting;
+            controller.abort();
+            expect((await pending).status).toBe('cancelled');
+            expect((await session.execute('[destination,completed,argCalls]')).outputs[0]).toMatchObject({ text: '[99,7,1]\n' });
+        } finally {
+            await runtime.dispose();
+        }
+    });
 });

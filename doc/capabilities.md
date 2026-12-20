@@ -39,6 +39,12 @@ supported on both backends, with query-shape preservation, explicit fill or
 linear extrapolation and strict monotone-node validation. See the
 [interpolation contract](educational-math.md#linear-interpolation-explicit-coordinate-vector-subset).
 
+Single-output `polyfit(X,Y,n)` supports finite real X and real/complex Y
+vectors, with n below the sample count, scaled pivoted QR on both backends and
+explicit numerical-rank errors. Statistics/normalization outputs and
+rank-deficient fits are excluded; see
+[polynomial fitting](educational-math.md#polynomial-least-squares-single-output-vector-subset).
+
 ## Numerical `eig` contract
 
 The public wrapper accepts real scalars and finite square numeric matrices
@@ -180,9 +186,10 @@ host callbacks.
 
 1. Validate the application in development against the core candidate; see
    [handoff](development-handoff.md).
-2. Extend fitting and interpolation beyond the explicit-coordinate linear
-   vector subset documented in [educational math](educational-math.md),
-   building on the polynomial and sampled-integration subset.
+2. Extend fitting and interpolation beyond single-output full-rank polyfit and
+   explicit-coordinate linear interp1 documented in
+   [educational math](educational-math.md), building on the polynomial and
+   sampled-integration subset.
 3. Improve direct singular-value estimation, LU scale policies and convergence
    diagnostics; see [numerical reliability](numerical-reliability.md).
 4. Use repeatable performance evidence before optimizing storage, transport or

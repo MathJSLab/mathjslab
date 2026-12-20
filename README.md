@@ -119,7 +119,9 @@ generated Markdown API reference.
   overloads. Linear `interp1(X,V,Xq)` supports finite vector samples, strict
   monotone coordinates, query-shape preservation and explicit
   fill/extrapolation on both backends; broader interpolation forms are outside
-  this subset.
+  this subset. Single-output `polyfit(X,Y,n)` provides unweighted least squares
+  for finite vectors using scaled pivoted QR, with explicit numerical-rank
+  rejection.
 - **Numeric sessions.** Select initial arithmetic through
   `createSession({numeric})` or `sessionDefaults.numeric`. User `configure`
   calls can switch live backends while preserving workspace and aliases;
