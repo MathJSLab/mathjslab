@@ -3,7 +3,7 @@ version: 2.1
 jobs:
   build:
     docker:
-      - image: cimg/node:25.0
+      - image: cimg/node:26.12.1
     steps:
       - checkout
 
@@ -14,10 +14,12 @@ jobs:
             npm -v
 
       - run:
-          name: Install dependencies and download artifacts from MathJSLab organization repository
-          command: |
-            npm install
-            npm run clone:copy:clean:repository
+          name: Install dependencies
+          # The lockfile is intentionally untracked. Refresh registry metadata
+          # and retry transient failures fetching newly published dependencies.
+          command: npm install --prefer-online --no-audit --no-fund
+          max_auto_reruns: 2
+          auto_rerun_delay: 30s
 
       - run:
           name: Build keys and types
@@ -27,10 +29,14 @@ jobs:
 
       - run:
           name: Code Lint
-          command: npm run lint
+          command: npx eslint .
 
       - run:
-          name: Detect circular dependecies and run unitary tests
+          name: Test staged publishing workflow with a simulated registry
+          command: npm run test:publishing
+
+      - run:
+          name: Detect circular dependencies and run unit and integration tests
           command: npm run test:circ:unit:integration
 
       - run:
@@ -42,8 +48,12 @@ jobs:
           command: npm run test:bundle
 
       - run:
+          name: Check npm package contents without publishing
+          command: npm pack --dry-run --ignore-scripts
+
+      - run:
           name: Check output directory
-          command: du -sh lib || echo "⚠️ lib directory not found."
+          command: du -sh lib
 
 workflows:
   version: 2
