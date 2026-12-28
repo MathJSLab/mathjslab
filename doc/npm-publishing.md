@@ -13,6 +13,9 @@ The first staged release, `mathjslab@2.11.0`, was published and independently
 verified on 2026-12-20. See the
 [publication record and runbook](first-staged-release-2.11.0.md).
 
+To hand this workflow to another chat or project, copy the
+[reusable staged-publishing prompt](staged-publishing-handoff-prompt.md).
+
 ## Requirements and account validation
 
 Use npm >=11.15.0 and Node.js >=22.14.0, also satisfying the installed npm
