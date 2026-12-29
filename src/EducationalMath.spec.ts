@@ -1,3 +1,4 @@
+import { MultiArrayStorage } from './MultiArrayStorage';
 import { Complex } from './Complex';
 import { createInProcessMathJSLabRuntime } from './InProcessRuntime';
 import { PolynomialFunctions } from './PolynomialFunctions';
@@ -108,7 +109,7 @@ describe('Educational polynomials and sampled integration', () => {
 
     test('native module calls preserve scalar and array contracts', () => {
         const points = new MultiArray([2, 1]);
-        points.array = [[Complex.zero()], [Complex.one()]];
+        MultiArrayStorage.assignRows(points, [[Complex.zero()], [Complex.one()]]);
         const coefficients = MultiArray.toRowVector([Complex.one(), Complex.one()]);
         const output = PolynomialFunctions.polyval(coefficients, points) as MultiArray;
         expect(output.dimension).toEqual([2, 1]);

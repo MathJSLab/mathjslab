@@ -2,6 +2,7 @@ import { CharString, StringQuoteCharacter } from './CharString';
 import { Complex, ComplexType } from './Complex';
 import { FunctionHandle } from './FunctionHandle';
 import { type ElementType, MultiArray } from './MultiArray';
+import { ArrayLiteral } from './ArrayLiteral';
 
 /**
  * Normalized AST and runtime node contracts used by parser, evaluator,
@@ -201,6 +202,7 @@ type IndexingDelimiterType = '()' | '{}';
  * parser-created AST nodes.
  */
 type NodeType =
+    | 'ARRAY_LITERAL'
     | 'IDENT'
     | 'CMDWLIST'
     | 'IDX'
@@ -339,6 +341,7 @@ type RuntimeExpressionValue = Exclude<ElementType, null | undefined>;
  */
 type StrictNodeExpr =
     | RuntimeExpressionValue
+    | NodeArrayLiteral
     | NodeVoid
     | NodeIdentifier
     | NodeCmdWList
@@ -410,6 +413,14 @@ interface NodeReserved extends NodeBase {}
  * Literal node.
  */
 interface NodeLiteral extends NodeBase {}
+
+/** Unevaluated matrix/cell syntax. Row ends count expressions, not value columns. */
+interface NodeArrayLiteral extends NodeBase {
+    type: 'ARRAY_LITERAL';
+    elements: ExpressionBoundaryValue[];
+    rowEnds: number[];
+    isCell: boolean;
+}
 
 /**
  * Name node.
@@ -1265,6 +1276,13 @@ abstract class AST {
      */
     public static readonly isNodeList = (value: unknown): value is NodeList => AST.isNodeBase(value) && value.type === 'LIST' && Array.isArray(Reflect.get(value, 'list'));
 
+    public static readonly isNodeArrayLiteral = (value: unknown): value is NodeArrayLiteral =>
+        AST.isNodeBase(value) &&
+        value.type === 'ARRAY_LITERAL' &&
+        Array.isArray(Reflect.get(value, 'elements')) &&
+        Array.isArray(Reflect.get(value, 'rowEnds')) &&
+        typeof Reflect.get(value, 'isCell') === 'boolean';
+
     /**
      * Test whether an unknown value is a command-form call node.
      */
@@ -1384,6 +1402,19 @@ abstract class AST {
      * @returns The same value narrowed to `NodeAssignmentTarget`.
      */
     public static readonly requireNodeAssignmentTarget = (value: unknown, role = 'expression'): NodeAssignmentTarget => {
+        // Preserve legacy assignment-target carriers; they are not value literals.
+        if (AST.isNodeArrayLiteral(value)) {
+            let start = 0;
+            let target = MultiArray.emptyArray(value.isCell);
+            for (const [index, end] of value.rowEnds.entries()) {
+                const row = value.elements.slice(start, end) as ElementType<ExpressionBoundaryValue>[];
+                if (index === 0) {
+                    if (end > 0) target = AST.firstRow(row, value.isCell) as MultiArray;
+                } else target = AST.appendRow(target, row as ElementType[]);
+                start = end;
+            }
+            return target;
+        }
         if (!AST.isNodeAssignmentTarget(value)) {
             throw new TypeError(`${role} is not an assignment target.`);
         }
@@ -1467,6 +1498,7 @@ abstract class AST {
         (AST.isNodeBase(value) &&
             (value.type === 'VOID' ||
                 AST.isNodeIdentifier(value) ||
+                AST.isNodeArrayLiteral(value) ||
                 AST.isNodeCmdWList(value) ||
                 AST.isNodeIndexExpr(value) ||
                 AST.isNodeSuperclassConstructor(value) ||
@@ -1896,6 +1928,8 @@ abstract class AST {
             });
         } else if (AST.isNodeList(value)) {
             value.list.forEach(AST.assertAnonymousFunctionExpression);
+        } else if (AST.isNodeArrayLiteral(value)) {
+            value.elements.forEach(AST.assertAnonymousFunctionExpression);
         } else if (MultiArray.isInstanceOf(value)) {
             MultiArray.linearize(value).forEach(AST.assertAnonymousFunctionExpression);
         } else if (FunctionHandle.isInstanceOf(value) && value.expression) {
@@ -2016,7 +2050,7 @@ abstract class AST {
                 }
                 result = {
                     type: op,
-                    left: AST.factoryExpression(data1, `left operand for ${op}`),
+                    left: AST.factoryExpression(AST.isNodeArrayLiteral(data1) ? AST.requireNodeAssignmentTarget(data1) : data1, `left operand for ${op}`),
                     right: AST.factoryExpressionBoundary(data2, `right operand for ${op}`),
                 };
                 result.left.parent = result;
@@ -2130,6 +2164,12 @@ abstract class AST {
      */
     public static readonly nodeFirstRow = (row: NodeList | null = null, iscell?: boolean): MultiArray<ExpressionBoundaryValue> =>
         row ? AST.firstRow<ExpressionBoundaryValue>(AST.factoryArrayElementList(row, 'array element '), iscell) : AST.emptyArray<ExpressionBoundaryValue>(iscell);
+
+    public static readonly nodeArrayLiteral = (row: NodeList | null = null, iscell = false): NodeArrayLiteral =>
+        ArrayLiteral.create(row ? AST.factoryExpressionList(row, 'array literal element ') : [], iscell);
+
+    public static readonly appendArrayLiteralRow = (node: NodeArrayLiteral, row: NodeList | null = null): NodeArrayLiteral =>
+        row ? ArrayLiteral.append(node, AST.factoryExpressionList(row, 'array literal element ')) : node;
 
     /**
      * Append row to MultiArray.
@@ -2967,6 +3007,7 @@ export type {
     NodeExpr,
     NodeReserved,
     NodeLiteral,
+    NodeArrayLiteral,
     NodeIdentifier,
     NodeCmdWList,
     NodeIndexExpr,

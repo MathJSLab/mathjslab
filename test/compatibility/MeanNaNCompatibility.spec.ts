@@ -1,4 +1,5 @@
 /// <reference types="jest" />
+import { MultiArrayStorage } from '../../src/MultiArrayStorage';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { Interpreter } from '../../src/Interpreter';
@@ -117,16 +118,16 @@ describe('Scalar-axis mean NaN compatibility contracts', () => {
         const result = CoreFunctions.mean(input, Complex.create(3), CharString.create('omitnan'));
         if (!MultiArray.isInstanceOf(result)) throw new Error('expected row');
         expect(result).not.toBe(input);
-        expect(result.array[0][0]).not.toBe(original);
+        expect(result.array[MultiArrayStorage.rowColumnIndex(result.dimension, 0, 0)]).not.toBe(original);
         expect(input.dimension).toEqual([1, 2]);
-        expect(input.array[0][0]).toBe(original);
-        expect(input.array[0][1]).toBe(missing);
+        expect(input.array[MultiArrayStorage.rowColumnIndex(input.dimension, 0, 0)]).toBe(original);
+        expect(input.array[MultiArrayStorage.rowColumnIndex(input.dimension, 0, 1)]).toBe(missing);
         expect(Complex.realToNumber(original)).toBe(2);
         expect(Complex.realIsNaN(missing)).toBe(true);
         const empty = CoreFunctions.mean(new MultiArray([0, 2]));
         if (!MultiArray.isInstanceOf(empty)) throw new Error('expected NaN row');
-        expect(empty.array[0][0]).not.toBe(empty.array[0][1]);
-        expect(Complex.realIsNaN(empty.array[0][0] as typeof original)).toBe(true);
+        expect(empty.array[MultiArrayStorage.rowColumnIndex(empty.dimension, 0, 0)]).not.toBe(empty.array[MultiArrayStorage.rowColumnIndex(empty.dimension, 0, 1)]);
+        expect(Complex.realIsNaN(empty.array[MultiArrayStorage.rowColumnIndex(empty.dimension, 0, 0)] as typeof original)).toBe(true);
         expect(() => CoreFunctions.mean(input, CharString.create('omitnan'), Complex.one())).toThrow('expected DIM');
         expect(() => CoreFunctions.mean(input, MultiArray.toRowVector([Complex.one(), Complex.one()]))).toThrow('repeated dimensions');
     });

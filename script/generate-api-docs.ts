@@ -74,14 +74,14 @@ function getKind(node: ts.Node): string {
 }
 
 /**
- * Returns exported declaration names from a source file.
+ * Maps names in local export lists to their source declarations.
  */
-function getLocalExportNames(sourceFile: ts.SourceFile): Set<string> {
-    const names = new Set<string>();
+function getLocalExports(sourceFile: ts.SourceFile): Map<string, string> {
+    const names = new Map<string, string>();
     sourceFile.forEachChild((node) => {
         if (!ts.isExportDeclaration(node) || node.moduleSpecifier || !node.exportClause || !ts.isNamedExports(node.exportClause)) return;
         for (const element of node.exportClause.elements) {
-            names.add(element.propertyName?.text ?? element.name.text);
+            names.set(element.name.text, element.propertyName?.text ?? element.name.text);
         }
     });
     return names;
@@ -94,7 +94,11 @@ function collectExportedDeclarations(publicSource: PublicSource): ApiItem[] {
     const fileName = publicSource.fileName;
     const sourceText = fs.readFileSync(fileName, 'utf8');
     const sourceFile = ts.createSourceFile(fileName, sourceText, ts.ScriptTarget.Latest, true);
-    const localExportNames = getLocalExportNames(sourceFile);
+    const localExports = getLocalExports(sourceFile);
+    const localExportNames = new Set(localExports.values());
+    // A named re-export selects its local target, including aliases. An empty
+    // selection stays empty; only undefined permits all exports of the module.
+    const selectedLocalNames = publicSource.names === undefined ? undefined : new Set([...publicSource.names].map((name) => localExports.get(name) ?? name));
     const items: ApiItem[] = [];
 
     sourceFile.forEachChild((node) => {
@@ -105,10 +109,7 @@ function collectExportedDeclarations(publicSource: PublicSource): ApiItem[] {
             for (const declaration of node.declarationList.declarations) {
                 if (
                     ts.isIdentifier(declaration.name) &&
-                    (isExported ||
-                        localExportNames.has(declaration.name.text) ||
-                        publicSource.names?.has(declaration.name.text) ||
-                        (!publicSource.names && localExportNames.has(declaration.name.text)))
+                    (selectedLocalNames !== undefined ? selectedLocalNames.has(declaration.name.text) : isExported || localExportNames.has(declaration.name.text))
                 ) {
                     items.push({
                         name: declaration.name.text,
@@ -125,7 +126,7 @@ function collectExportedDeclarations(publicSource: PublicSource): ApiItem[] {
         if (
             namedNode.name &&
             ts.isIdentifier(namedNode.name) &&
-            (isExported || localExportNames.has(namedNode.name.text) || publicSource.names?.has(namedNode.name.text) || (!publicSource.names && localExportNames.has(namedNode.name.text)))
+            (selectedLocalNames !== undefined ? selectedLocalNames.has(namedNode.name.text) : isExported || localExportNames.has(namedNode.name.text))
         ) {
             items.push({
                 name: namedNode.name.text,

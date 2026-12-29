@@ -1,4 +1,5 @@
 /// <reference types="jest" />
+import { MultiArrayStorage } from '../../src/MultiArrayStorage';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { Interpreter } from '../../src/Interpreter';
@@ -127,10 +128,10 @@ describe('Explicit cumulative NaN compatibility contracts', () => {
         const result = CoreFunctions[name](input, CharString.create('omitnan'));
         expect(MultiArray.isInstanceOf(result)).toBe(true);
         if (!MultiArray.isInstanceOf(result)) throw new Error('expected array');
-        expect(result.array[0][0]).not.toBe(first);
-        expect(result.array[0][1]).not.toBe(result.array[0][0]);
-        expect(input.array[0][0]).toBe(first);
-        expect(input.array[0][1]).toBe(missing);
+        expect(result.array[MultiArrayStorage.rowColumnIndex(result.dimension, 0, 0)]).not.toBe(first);
+        expect(result.array[MultiArrayStorage.rowColumnIndex(result.dimension, 0, 1)]).not.toBe(result.array[MultiArrayStorage.rowColumnIndex(result.dimension, 0, 0)]);
+        expect(input.array[MultiArrayStorage.rowColumnIndex(input.dimension, 0, 0)]).toBe(first);
+        expect(input.array[MultiArrayStorage.rowColumnIndex(input.dimension, 0, 1)]).toBe(missing);
         expect(Complex.realToNumber(first)).toBe(2);
         expect(Complex.realIsNaN(missing)).toBe(true);
         expect(() => CoreFunctions.cumprod(input, CharString.create('omitnan'), CharString.create('reverse'))).toThrow('expected DIM');

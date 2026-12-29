@@ -1,4 +1,5 @@
 /// <reference types="jest" />
+import { MultiArrayStorage } from '../../src/MultiArrayStorage';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { Interpreter } from '../../src/Interpreter';
@@ -89,16 +90,16 @@ describe('Global sum/prod compatibility contracts', () => {
     test.each(['sum', 'prod'] as const)('preserves %s input storage and returns an independent scalar', (name) => {
         const original = Complex.create(2);
         const input = new MultiArray([1, 1, 2]);
-        input.array[0][0] = original;
-        input.array[1][0] = Complex.create(NaN);
+        input.array[MultiArrayStorage.rowColumnIndex(input.dimension, 0, 0)] = original;
+        input.array[MultiArrayStorage.rowColumnIndex(input.dimension, 1, 0)] = Complex.create(NaN);
         MultiArray.setType(input);
         const result = CoreFunctions[name](input, CharString.create('all'), CharString.create('omitnan'));
         expect(Complex.isInstanceOf(result)).toBe(true);
         expect(result).not.toBe(original);
         expect(input.dimension).toEqual([1, 1, 2]);
-        expect(input.array[0][0]).toBe(original);
+        expect(input.array[MultiArrayStorage.rowColumnIndex(input.dimension, 0, 0)]).toBe(original);
         expect(Complex.realToNumber(original)).toBe(2);
-        expect(Complex.realIsNaN(input.array[1][0] as typeof original)).toBe(true);
+        expect(Complex.realIsNaN(input.array[MultiArrayStorage.rowColumnIndex(input.dimension, 1, 0)] as typeof original)).toBe(true);
         const singleton = CoreFunctions[name](original, CharString.create('all'));
         expect(singleton).not.toBe(original);
     });

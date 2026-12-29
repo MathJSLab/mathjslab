@@ -1,4 +1,6 @@
 /// <reference types="jest" />
+import { MultiArrayStorage } from './MultiArrayStorage';
+import { presentationRows } from '../test/helpers/ArrayStorage';
 import path from 'node:path';
 import { CharString } from './CharString';
 import { Complex, type ComplexType } from './Complex';
@@ -70,10 +72,10 @@ describe(`${unitName} unit test (.${testExtension} test file).`, () => {
         it('Should convert numeric and text values to character arrays.', () => {
             const vector = MultiArray.firstRow([Complex.create(65), Complex.create(66), Complex.create(67)]);
             const matrix = new MultiArray([2, 2]);
-            matrix.array[0][0] = Complex.create(65);
-            matrix.array[0][1] = Complex.create(66);
-            matrix.array[1][0] = Complex.create(67);
-            matrix.array[1][1] = Complex.create(68);
+            matrix.array[MultiArrayStorage.rowColumnIndex(matrix.dimension, 0, 0)] = Complex.create(65);
+            matrix.array[MultiArrayStorage.rowColumnIndex(matrix.dimension, 0, 1)] = Complex.create(66);
+            matrix.array[MultiArrayStorage.rowColumnIndex(matrix.dimension, 1, 0)] = Complex.create(67);
+            matrix.array[MultiArrayStorage.rowColumnIndex(matrix.dimension, 1, 1)] = Complex.create(68);
 
             expect((CoreFunctions.char(Complex.create(65)) as CharString).str).toBe('A');
             expect((CoreFunctions.char(Complex.create(65)) as CharString).quote).toBe("'");
@@ -85,14 +87,14 @@ describe(`${unitName} unit test (.${testExtension} test file).`, () => {
 
             const charMatrix = CoreFunctions.char(matrix) as MultiArray;
             expect(charMatrix.dimension).toEqual([2, 2]);
-            expect((charMatrix.array[0][0] as CharString).str).toBe('A');
-            expect((charMatrix.array[1][1] as CharString).str).toBe('D');
+            expect((charMatrix.array[MultiArrayStorage.rowColumnIndex(charMatrix.dimension, 0, 0)] as CharString).str).toBe('A');
+            expect((charMatrix.array[MultiArrayStorage.rowColumnIndex(charMatrix.dimension, 1, 1)] as CharString).str).toBe('D');
 
             const padded = CoreFunctions.char(new CharString('ab'), new CharString('c')) as MultiArray;
             expect(padded.dimension).toEqual([2, 2]);
-            expect((padded.array[1][1] as CharString).str).toBe(' ');
+            expect((padded.array[MultiArrayStorage.rowColumnIndex(padded.dimension, 1, 1)] as CharString).str).toBe(' ');
             expect(
-                (CoreFunctions.char(MultiArray.firstRow([new CharString('ab', "'"), new CharString('cd', "'")], true)) as MultiArray).array.map((row) =>
+                presentationRows(CoreFunctions.char(MultiArray.firstRow([new CharString('ab', "'"), new CharString('cd', "'")], true)) as MultiArray).map((row) =>
                     row.map((value) => (value as CharString).str),
                 ),
             ).toEqual([
@@ -115,11 +117,17 @@ describe(`${unitName} unit test (.${testExtension} test file).`, () => {
             expect(realNumber(CoreFunctions.iscellstr(mixed))).toBe(0);
             expect(realNumber(CoreFunctions.iscellstr(MultiArray.emptyArray(true)))).toBe(1);
             expect(realNumber(CoreFunctions.iscellstr(MultiArray.firstRow([new CharString('alpha', '"')], true)))).toBe(0);
-            expect((CoreFunctions.cellstr(new CharString('alpha', "'")).array[0][0] as CharString).quote).toBe("'");
+            expect(
+                (
+                    CoreFunctions.cellstr(new CharString('alpha', "'")).array[
+                        MultiArrayStorage.rowColumnIndex(CoreFunctions.cellstr(new CharString('alpha', "'")).dimension, 0, 0)
+                    ] as CharString
+                ).quote,
+            ).toBe("'");
             expect(convertedStrings.isCell).toBe(true);
-            expect(convertedStrings.array[0].map((value) => (value as CharString).quote)).toEqual(["'", "'"]);
+            expect(presentationRows(convertedStrings)[0].map((value) => (value as CharString).quote)).toEqual(["'", "'"]);
             expect(convertedMatrix.dimension).toEqual([2, 1]);
-            expect(convertedMatrix.array.map((row) => (row[0] as CharString).str)).toEqual(['ab', 'cd']);
+            expect(presentationRows(convertedMatrix).map((row) => (row[0] as CharString).str)).toEqual(['ab', 'cd']);
             expect(() => CoreFunctions.cellstr(mixed)).toThrow('cellstr: C must be a cell array of character vectors.');
         });
 
@@ -130,15 +138,15 @@ describe(`${unitName} unit test (.${testExtension} test file).`, () => {
             expect(realNumber(CoreFunctions.double(Complex.true()))).toBe(1);
             expect(CoreFunctions.double(Complex.create(1, 2))!.toString()).toBe('1+2i');
             expect((CoreFunctions.double(new CharString('A')) as ComplexType).toString()).toBe('65');
-            expect((CoreFunctions.double(new CharString('ABC')) as MultiArray).array[0].map(realNumber)).toEqual([65, 66, 67]);
+            expect(presentationRows(CoreFunctions.double(new CharString('ABC')) as MultiArray)[0].map(realNumber)).toEqual([65, 66, 67]);
 
             const numericResult = CoreFunctions.double(numeric) as MultiArray;
             expect(numericResult.dimension).toEqual([1, 2]);
-            expect(numericResult.array[0].map(realNumber)).toEqual([1, 1]);
+            expect(presentationRows(numericResult)[0].map(realNumber)).toEqual([1, 1]);
 
             const charMatrixCodes = CoreFunctions.double(charMatrix) as MultiArray;
             expect(charMatrixCodes.dimension).toEqual([2, 2]);
-            expect(charMatrixCodes.array.map((row) => row.map(realNumber))).toEqual([
+            expect(presentationRows(charMatrixCodes).map((row) => row.map(realNumber))).toEqual([
                 [97, 98],
                 [99, 32],
             ]);
@@ -158,7 +166,7 @@ describe(`${unitName} unit test (.${testExtension} test file).`, () => {
             expect(CoreFunctions.functions.complex.signature).toBe(CoreFunctions.complexSignature);
             expect(CoreFunctions.complex(Complex.create(1, 2))!.toString()).toBe('1+2i');
             expect(broadcast.dimension).toEqual([2, 2]);
-            expect(broadcast.array.map((line) => line.map((value) => (value as ComplexType).toString()))).toEqual([
+            expect(presentationRows(broadcast).map((line) => line.map((value) => (value as ComplexType).toString()))).toEqual([
                 ['10+i', '10+2i'],
                 ['20+i', '20+2i'],
             ]);
@@ -186,19 +194,19 @@ describe(`${unitName} unit test (.${testExtension} test file).`, () => {
 
         it('Should convert numeric and character values to logical arrays.', () => {
             const numeric = new MultiArray([2, 2]);
-            numeric.array[0][0] = Complex.zero();
-            numeric.array[0][1] = Complex.create(-2);
-            numeric.array[1][0] = Complex.create(3);
-            numeric.array[1][1] = Complex.true();
+            numeric.array[MultiArrayStorage.rowColumnIndex(numeric.dimension, 0, 0)] = Complex.zero();
+            numeric.array[MultiArrayStorage.rowColumnIndex(numeric.dimension, 0, 1)] = Complex.create(-2);
+            numeric.array[MultiArrayStorage.rowColumnIndex(numeric.dimension, 1, 0)] = Complex.create(3);
+            numeric.array[MultiArrayStorage.rowColumnIndex(numeric.dimension, 1, 1)] = Complex.true();
             const charCodes = CoreFunctions.char(MultiArray.firstRow([Complex.create(65), Complex.zero()])) as CharString;
 
             expect(realNumber(CoreFunctions.logical(Complex.zero()))).toBe(0);
             expect(realNumber(CoreFunctions.logical(Complex.create(-1)))).toBe(1);
-            expect((CoreFunctions.logical(numeric) as MultiArray).array.map((row) => row.map(realNumber))).toEqual([
+            expect(presentationRows(CoreFunctions.logical(numeric) as MultiArray).map((row) => row.map(realNumber))).toEqual([
                 [0, 1],
                 [1, 1],
             ]);
-            expect((CoreFunctions.logical(charCodes) as MultiArray).array[0].map(realNumber)).toEqual([1, 0]);
+            expect(presentationRows(CoreFunctions.logical(charCodes) as MultiArray)[0].map(realNumber)).toEqual([1, 0]);
             expect((CoreFunctions.logical(new CharString('')) as MultiArray).dimension).toEqual([0, 0]);
             expect(() => CoreFunctions.logical(Complex.create(1, 2))).toThrow('logical: complex and NaN values cannot be converted to logical.');
             expect(() => CoreFunctions.logical(Complex.NaN_0())).toThrow('logical: complex and NaN values cannot be converted to logical.');
@@ -215,10 +223,10 @@ describe(`${unitName} unit test (.${testExtension} test file).`, () => {
             expect(realNumber(CoreFunctions.isinf(Complex.create(Infinity, NaN)))).toBe(1);
             expect(realNumber(CoreFunctions.isfinite(Complex.create(1, 2)))).toBe(1);
             expect(realNumber(CoreFunctions.isfinite(Complex.create(1, Infinity)))).toBe(0);
-            expect((CoreFunctions.isnan(values) as MultiArray).array[0].map(realNumber)).toEqual([0, 1, 0, 1, 0]);
-            expect((CoreFunctions.isinf(values) as MultiArray).array[0].map(realNumber)).toEqual([0, 0, 1, 1, 0]);
-            expect((CoreFunctions.isfinite(values) as MultiArray).array[0].map(realNumber)).toEqual([1, 0, 0, 0, 1]);
-            expect((CoreFunctions.isfinite(text) as MultiArray).array[0].map(realNumber)).toEqual([1, 1, 1]);
+            expect(presentationRows(CoreFunctions.isnan(values) as MultiArray)[0].map(realNumber)).toEqual([0, 1, 0, 1, 0]);
+            expect(presentationRows(CoreFunctions.isinf(values) as MultiArray)[0].map(realNumber)).toEqual([0, 0, 1, 1, 0]);
+            expect(presentationRows(CoreFunctions.isfinite(values) as MultiArray)[0].map(realNumber)).toEqual([1, 0, 0, 0, 1]);
+            expect(presentationRows(CoreFunctions.isfinite(text) as MultiArray)[0].map(realNumber)).toEqual([1, 1, 1]);
             expect(() => CoreFunctions.isnan(MultiArray.firstRow([new CharString('x')], true))).toThrow('isnan: invalid conversion input.');
             expect(() => CoreFunctions.isinf(MultiArray.firstRow([new CharString('x')], true))).toThrow('isinf: invalid conversion input.');
             expect(() => CoreFunctions.isfinite(MultiArray.firstRow([new CharString('x')], true))).toThrow('isfinite: invalid conversion input.');
@@ -240,12 +248,12 @@ describe(`${unitName} unit test (.${testExtension} test file).`, () => {
 
         it('Should expose sparse compatibility functions over dense storage.', () => {
             const matrix = new MultiArray([2, 3]);
-            matrix.array[0][0] = Complex.create(1);
-            matrix.array[0][1] = Complex.zero();
-            matrix.array[0][2] = Complex.create(2);
-            matrix.array[1][0] = Complex.zero();
-            matrix.array[1][1] = Complex.create(3);
-            matrix.array[1][2] = Complex.zero();
+            matrix.array[MultiArrayStorage.rowColumnIndex(matrix.dimension, 0, 0)] = Complex.create(1);
+            matrix.array[MultiArrayStorage.rowColumnIndex(matrix.dimension, 0, 1)] = Complex.zero();
+            matrix.array[MultiArrayStorage.rowColumnIndex(matrix.dimension, 0, 2)] = Complex.create(2);
+            matrix.array[MultiArrayStorage.rowColumnIndex(matrix.dimension, 1, 0)] = Complex.zero();
+            matrix.array[MultiArrayStorage.rowColumnIndex(matrix.dimension, 1, 1)] = Complex.create(3);
+            matrix.array[MultiArrayStorage.rowColumnIndex(matrix.dimension, 1, 2)] = Complex.zero();
             const vector = CoreFunctions.nonzeros(matrix) as MultiArray;
             const sparseShape = CoreFunctions.sparse(Complex.create(2), Complex.create(3)) as MultiArray;
             const allocated = CoreFunctions.spalloc(Complex.create(2), Complex.create(3), Complex.create(5)) as MultiArray;
@@ -275,18 +283,18 @@ describe(`${unitName} unit test (.${testExtension} test file).`, () => {
             expect(realNumber(CoreFunctions.nnz(matrix))).toBe(3);
             expect(realNumber(CoreFunctions.nzmax(matrix))).toBe(3);
             expect(vector.dimension).toEqual([3, 1]);
-            expect(vector.array.map((row) => realNumber(row[0]))).toEqual([1, 3, 2]);
+            expect(presentationRows(vector).map((row) => realNumber(row[0]))).toEqual([1, 3, 2]);
             expect(sparseShape.dimension).toEqual([2, 3]);
-            expect(sparseShape.array.flat().map(realNumber)).toEqual([0, 0, 0, 0, 0, 0]);
+            expect(presentationRows(sparseShape).flat().map(realNumber)).toEqual([0, 0, 0, 0, 0, 0]);
             expect(allocated.dimension).toEqual([2, 3]);
-            expect(allocated.array.flat().map(realNumber)).toEqual([0, 0, 0, 0, 0, 0]);
+            expect(presentationRows(allocated).flat().map(realNumber)).toEqual([0, 0, 0, 0, 0, 0]);
             expect(logicalAllocated.dimension).toEqual([1, 2]);
-            expect(logicalAllocated.array[0].map((value) => (value as ComplexType).type)).toEqual([Complex.LOGICAL, Complex.LOGICAL]);
-            expect(triplet.array.map((row) => row.map(realNumber))).toEqual([
+            expect(presentationRows(logicalAllocated)[0].map((value) => (value as ComplexType).type)).toEqual([Complex.LOGICAL, Complex.LOGICAL]);
+            expect(presentationRows(triplet).map((row) => row.map(realNumber))).toEqual([
                 [4, 0],
                 [0, 11],
             ]);
-            expect(uniqueTriplet.array[0].map(realNumber)).toEqual([0, 8]);
+            expect(presentationRows(uniqueTriplet)[0].map(realNumber)).toEqual([0, 8]);
             expect(() => CoreFunctions.sparse(Complex.create(0), Complex.one(), Complex.one())).toThrow('sparse: argument 1 must contain positive integer subscripts.');
             expect(() => CoreFunctions.sparse(Complex.create(1), Complex.create(1), Complex.one(), Complex.create(0), Complex.create(0))).toThrow('sparse: subscript indices out of range.');
             expect(() => CoreFunctions.spalloc(Complex.create(1), Complex.create(1), Complex.create(-1))).toThrow('spalloc: argument 3 must be a nonnegative integer scalar.');
@@ -312,17 +320,17 @@ describe(`${unitName} unit test (.${testExtension} test file).`, () => {
             expect(column.dimension).toEqual([2, 1]);
             expect(scalar.isCell).toBe(true);
             expect(scalar.dimension).toEqual([1, 1]);
-            expect(scalar.array[0][0]).toEqual(MultiArray.emptyArray());
+            expect(scalar.array[MultiArrayStorage.rowColumnIndex(scalar.dimension, 0, 0)]).toEqual(MultiArray.emptyArray());
             expect(() => CoreFunctions.cell(new MultiArray([2, 2]))).toThrow('cell (A): use cell (size (A)) instead.');
             expect(() => CoreFunctions.cell(MultiArray.firstRow([Complex.one(), Complex.two()]), Complex.one())).toThrow('cell: dimensions must be scalars.');
         });
 
         it('Should convert arrays to cell arrays with optional grouped dimensions.', () => {
             const matrix = new MultiArray([2, 2]);
-            matrix.array[0][0] = Complex.one();
-            matrix.array[0][1] = Complex.create(3);
-            matrix.array[1][0] = Complex.two();
-            matrix.array[1][1] = Complex.create(4);
+            matrix.array[MultiArrayStorage.rowColumnIndex(matrix.dimension, 0, 0)] = Complex.one();
+            matrix.array[MultiArrayStorage.rowColumnIndex(matrix.dimension, 0, 1)] = Complex.create(3);
+            matrix.array[MultiArrayStorage.rowColumnIndex(matrix.dimension, 1, 0)] = Complex.two();
+            matrix.array[MultiArrayStorage.rowColumnIndex(matrix.dimension, 1, 1)] = Complex.create(4);
             const scalarCells = CoreFunctions.num2cell(matrix);
             const columnCells = CoreFunctions.num2cell(matrix, Complex.one());
             const rowCells = CoreFunctions.num2cell(matrix, Complex.create(2));
@@ -334,20 +342,20 @@ describe(`${unitName} unit test (.${testExtension} test file).`, () => {
             expect(CoreFunctions.functions.num2cell.signature).toBe(CoreFunctions.num2cellSignature);
             expect(scalarCells.isCell).toBe(true);
             expect(scalarCells.dimension).toEqual([2, 2]);
-            expect(scalarCells.array.map((row) => row.map(realNumber))).toEqual([
+            expect(presentationRows(scalarCells).map((row) => row.map(realNumber))).toEqual([
                 [1, 3],
                 [2, 4],
             ]);
             expect(columnCells.dimension).toEqual([1, 2]);
-            expect((columnCells.array[0][0] as MultiArray).dimension).toEqual([2, 1]);
-            expect((columnCells.array[0][0] as MultiArray).array.map((row) => realNumber(row[0]))).toEqual([1, 2]);
+            expect((columnCells.array[MultiArrayStorage.rowColumnIndex(columnCells.dimension, 0, 0)] as MultiArray).dimension).toEqual([2, 1]);
+            expect(presentationRows(columnCells.array[MultiArrayStorage.rowColumnIndex(columnCells.dimension, 0, 0)] as MultiArray).map((row) => realNumber(row[0]))).toEqual([1, 2]);
             expect(rowCells.dimension).toEqual([2, 1]);
-            expect((rowCells.array[0][0] as MultiArray).dimension).toEqual([1, 2]);
-            expect((rowCells.array[0][0] as MultiArray).array[0].map(realNumber)).toEqual([1, 3]);
-            expect(charCells.array[0].map((value) => (value as CharString).str)).toEqual(['a', 'b']);
+            expect((rowCells.array[MultiArrayStorage.rowColumnIndex(rowCells.dimension, 0, 0)] as MultiArray).dimension).toEqual([1, 2]);
+            expect(presentationRows(rowCells.array[MultiArrayStorage.rowColumnIndex(rowCells.dimension, 0, 0)] as MultiArray)[0].map(realNumber)).toEqual([1, 3]);
+            expect(presentationRows(charCells)[0].map((value) => (value as CharString).str)).toEqual(['a', 'b']);
             expect(copiedCells.isCell).toBe(true);
             expect(copiedCells.dimension).toEqual([1, 2]);
-            expect(copiedCells.array[0].map(realNumber)).toEqual([1, 2]);
+            expect(presentationRows(copiedCells)[0].map(realNumber)).toEqual([1, 2]);
             expect(() => CoreFunctions.num2cell(matrix, Complex.create(3))).toThrow('num2cell: DIM must be between 1 and ndims(A).');
         });
 
@@ -369,7 +377,7 @@ describe(`${unitName} unit test (.${testExtension} test file).`, () => {
             const mismatchedPages = new MultiArray([1, 2, 2], undefined, true);
             [Complex.one(), Complex.two(), Complex.create(3), Complex.create(4)].forEach((value, index) => {
                 const [i, j] = MultiArray.linearIndexToMultiArrayRowColumn(scalarPages.dimension[0], scalarPages.dimension[1], index);
-                scalarPages.array[i][j] = value;
+                scalarPages.array[MultiArrayStorage.rowColumnIndex(scalarPages.dimension, i, j)] = value;
             });
             [
                 MultiArray.firstRow([Complex.one(), Complex.two()]),
@@ -378,7 +386,7 @@ describe(`${unitName} unit test (.${testExtension} test file).`, () => {
                 MultiArray.firstRow([Complex.create(7), Complex.create(8)]),
             ].forEach((value, index) => {
                 const [i, j] = MultiArray.linearIndexToMultiArrayRowColumn(rowPages.dimension[0], rowPages.dimension[1], index);
-                rowPages.array[i][j] = value;
+                rowPages.array[MultiArrayStorage.rowColumnIndex(rowPages.dimension, i, j)] = value;
             });
             [
                 MultiArray.firstRow([Complex.one(), Complex.two()]),
@@ -387,17 +395,17 @@ describe(`${unitName} unit test (.${testExtension} test file).`, () => {
                 MultiArray.toColumnVector([Complex.create(7), Complex.create(8)]),
             ].forEach((value, index) => {
                 const [i, j] = MultiArray.linearIndexToMultiArrayRowColumn(mismatchedPages.dimension[0], mismatchedPages.dimension[1], index);
-                mismatchedPages.array[i][j] = value;
+                mismatchedPages.array[MultiArrayStorage.rowColumnIndex(mismatchedPages.dimension, i, j)] = value;
             });
 
             expect(CoreFunctions.functions.cell2mat.func).toBe(CoreFunctions.cell2mat);
             expect(CoreFunctions.functions.cell2mat.signature).toBe(CoreFunctions.cell2matSignature);
-            expect((CoreFunctions.cell2mat(row) as MultiArray).array[0].map(realNumber)).toEqual([1, 2]);
-            expect((CoreFunctions.cell2mat(blocks) as MultiArray).array.map((line) => line.map(realNumber))).toEqual([
+            expect(presentationRows(CoreFunctions.cell2mat(row) as MultiArray)[0].map(realNumber)).toEqual([1, 2]);
+            expect(presentationRows(CoreFunctions.cell2mat(blocks) as MultiArray).map((line) => line.map(realNumber))).toEqual([
                 [1, 2, 3, 4],
                 [5, 6, 7, 8],
             ]);
-            expect((CoreFunctions.cell2mat(chars) as MultiArray).array.map((line) => line.map((value) => (value as CharString).str))).toEqual([
+            expect(presentationRows(CoreFunctions.cell2mat(chars) as MultiArray).map((line) => line.map((value) => (value as CharString).str))).toEqual([
                 ['a', 'b'],
                 ['c', 'd'],
             ]);
@@ -412,10 +420,10 @@ describe(`${unitName} unit test (.${testExtension} test file).`, () => {
 
         it('Should partition ordinary arrays into cell blocks with mat2cell.', () => {
             const matrix = new MultiArray([2, 2]);
-            matrix.array[0][0] = Complex.one();
-            matrix.array[0][1] = Complex.create(3);
-            matrix.array[1][0] = Complex.two();
-            matrix.array[1][1] = Complex.create(4);
+            matrix.array[MultiArrayStorage.rowColumnIndex(matrix.dimension, 0, 0)] = Complex.one();
+            matrix.array[MultiArrayStorage.rowColumnIndex(matrix.dimension, 0, 1)] = Complex.create(3);
+            matrix.array[MultiArrayStorage.rowColumnIndex(matrix.dimension, 1, 0)] = Complex.two();
+            matrix.array[MultiArrayStorage.rowColumnIndex(matrix.dimension, 1, 1)] = Complex.create(4);
             const scalarBlocks = CoreFunctions.mat2cell(matrix, MultiArray.firstRow([Complex.one(), Complex.one()]), MultiArray.firstRow([Complex.one(), Complex.one()]));
             const columnBlocks = CoreFunctions.mat2cell(matrix, Complex.create(2), MultiArray.firstRow([Complex.one(), Complex.one()]));
             const rowBlocks = CoreFunctions.mat2cell(matrix, MultiArray.firstRow([Complex.one(), Complex.one()]), Complex.create(2));
@@ -425,17 +433,20 @@ describe(`${unitName} unit test (.${testExtension} test file).`, () => {
             expect(CoreFunctions.functions.mat2cell.signature).toBe(CoreFunctions.mat2cellSignature);
             expect(scalarBlocks.isCell).toBe(true);
             expect(scalarBlocks.dimension).toEqual([2, 2]);
-            expect(scalarBlocks.array.map((row) => row.map(realNumber))).toEqual([
+            expect(presentationRows(scalarBlocks).map((row) => row.map(realNumber))).toEqual([
                 [1, 3],
                 [2, 4],
             ]);
             expect(columnBlocks.dimension).toEqual([1, 2]);
-            expect((columnBlocks.array[0][0] as MultiArray).dimension).toEqual([2, 1]);
-            expect((columnBlocks.array[0][0] as MultiArray).array.map((row) => realNumber(row[0]))).toEqual([1, 2]);
+            expect((columnBlocks.array[MultiArrayStorage.rowColumnIndex(columnBlocks.dimension, 0, 0)] as MultiArray).dimension).toEqual([2, 1]);
+            expect(presentationRows(columnBlocks.array[MultiArrayStorage.rowColumnIndex(columnBlocks.dimension, 0, 0)] as MultiArray).map((row) => realNumber(row[0]))).toEqual([1, 2]);
             expect(rowBlocks.dimension).toEqual([2, 1]);
-            expect((rowBlocks.array[0][0] as MultiArray).dimension).toEqual([1, 2]);
-            expect((rowBlocks.array[0][0] as MultiArray).array[0].map(realNumber)).toEqual([1, 3]);
-            expect((charBlocks.array[0][0] as MultiArray).array[0].map((value) => (value as CharString).str)).toEqual(['a', 'b']);
+            expect((rowBlocks.array[MultiArrayStorage.rowColumnIndex(rowBlocks.dimension, 0, 0)] as MultiArray).dimension).toEqual([1, 2]);
+            expect(presentationRows(rowBlocks.array[MultiArrayStorage.rowColumnIndex(rowBlocks.dimension, 0, 0)] as MultiArray)[0].map(realNumber)).toEqual([1, 3]);
+            expect(presentationRows(charBlocks.array[MultiArrayStorage.rowColumnIndex(charBlocks.dimension, 0, 0)] as MultiArray)[0].map((value) => (value as CharString).str)).toEqual([
+                'a',
+                'b',
+            ]);
             expect(() => CoreFunctions.mat2cell(matrix, MultiArray.firstRow([Complex.one(), Complex.two()]), MultiArray.firstRow([Complex.one(), Complex.one()]))).toThrow(
                 'mat2cell: argument 2 dimensions do not sum to input size.',
             );
@@ -463,13 +474,13 @@ describe(`${unitName} unit test (.${testExtension} test file).`, () => {
 
             expect(repeatedRow.isCell).toBe(true);
             expect(repeatedRow.dimension).toEqual([2, 2]);
-            expect(repeatedRow.array.map((line) => line.map(realNumber))).toEqual([
+            expect(presentationRows(repeatedRow).map((line) => line.map(realNumber))).toEqual([
                 [1, 2],
                 [1, 2],
             ]);
             expect(repeatedMatrix.isCell).toBe(true);
             expect(repeatedMatrix.dimension).toEqual([2, 4]);
-            expect(repeatedMatrix.array.map((line) => line.map(realNumber))).toEqual([
+            expect(presentationRows(repeatedMatrix).map((line) => line.map(realNumber))).toEqual([
                 [1, 2, 1, 2],
                 [3, 4, 3, 4],
             ]);
@@ -489,16 +500,16 @@ describe(`${unitName} unit test (.${testExtension} test file).`, () => {
 
             expect(squeezedVector.isCell).toBe(true);
             expect(squeezedVector.dimension).toEqual([2, 1]);
-            expect(squeezedVector.array.map((row) => realNumber(row[0]))).toEqual([1, 2]);
+            expect(presentationRows(squeezedVector).map((row) => realNumber(row[0]))).toEqual([1, 2]);
             expect(squeezedMatrix.isCell).toBe(true);
             expect(squeezedMatrix.dimension).toEqual([2, 2]);
-            expect(squeezedMatrix.array.map((row) => row.map(realNumber))).toEqual([
+            expect(presentationRows(squeezedMatrix).map((row) => row.map(realNumber))).toEqual([
                 [1, 3],
                 [2, 4],
             ]);
             expect(squeezedScalar.isCell).toBe(true);
             expect(squeezedScalar.dimension).toEqual([1, 1]);
-            expect(realNumber(squeezedScalar.array[0][0])).toBe(1);
+            expect(realNumber(squeezedScalar.array[MultiArrayStorage.rowColumnIndex(squeezedScalar.dimension, 0, 0)])).toBe(1);
         });
 
         it('Should flip ordinary and cell arrays along MATLAB-compatible dimensions.', () => {
@@ -521,12 +532,12 @@ describe(`${unitName} unit test (.${testExtension} test file).`, () => {
             expect(CoreFunctions.functions.flip.signature).toBe(CoreFunctions.flipSignature);
             expect(CoreFunctions.functions.fliplr.func).toBe(CoreFunctions.fliplr);
             expect(CoreFunctions.functions.flipud.func).toBe(CoreFunctions.flipud);
-            expect(flippedRow.array[0].map(realNumber)).toEqual([3, 2, 1]);
-            expect(flippedRows.array.map((line) => line.map(realNumber))).toEqual([
+            expect(presentationRows(flippedRow)[0].map(realNumber)).toEqual([3, 2, 1]);
+            expect(presentationRows(flippedRows).map((line) => line.map(realNumber))).toEqual([
                 [3, 4],
                 [1, 2],
             ]);
-            expect(flippedColumns.array.map((line) => line.map(realNumber))).toEqual([
+            expect(presentationRows(flippedColumns).map((line) => line.map(realNumber))).toEqual([
                 [2, 1],
                 [4, 3],
             ]);
@@ -553,15 +564,15 @@ describe(`${unitName} unit test (.${testExtension} test file).`, () => {
 
             expect(CoreFunctions.functions.rot90.func).toBe(CoreFunctions.rot90);
             expect(CoreFunctions.functions.rot90.signature).toBe(CoreFunctions.rot90Signature);
-            expect(counterClockwise.array.map((line) => line.map(realNumber))).toEqual([
+            expect(presentationRows(counterClockwise).map((line) => line.map(realNumber))).toEqual([
                 [2, 4],
                 [1, 3],
             ]);
-            expect(clockwise.array.map((line) => line.map(realNumber))).toEqual([
+            expect(presentationRows(clockwise).map((line) => line.map(realNumber))).toEqual([
                 [3, 1],
                 [4, 2],
             ]);
-            expect(halfTurn.array.map((line) => line.map(realNumber))).toEqual([
+            expect(presentationRows(halfTurn).map((line) => line.map(realNumber))).toEqual([
                 [4, 3],
                 [2, 1],
             ]);
@@ -627,17 +638,17 @@ describe(`${unitName} unit test (.${testExtension} test file).`, () => {
 
             expect(CoreFunctions.functions.circshift.func).toBe(CoreFunctions.circshift);
             expect(CoreFunctions.functions.circshift.signature).toBe(CoreFunctions.circshiftSignature);
-            expect(shiftedRow.array[0].map(realNumber)).toEqual([4, 1, 2, 3]);
-            expect(shiftedMatrix.array.map((line) => line.map(realNumber))).toEqual([
+            expect(presentationRows(shiftedRow)[0].map(realNumber)).toEqual([4, 1, 2, 3]);
+            expect(presentationRows(shiftedMatrix).map((line) => line.map(realNumber))).toEqual([
                 [4, 3],
                 [2, 1],
             ]);
-            expect(shiftedColumns.array.map((line) => line.map(realNumber))).toEqual([
+            expect(presentationRows(shiftedColumns).map((line) => line.map(realNumber))).toEqual([
                 [2, 1],
                 [4, 3],
             ]);
             expect(shiftedCells.isCell).toBe(true);
-            expect(shiftedCells.array.map((line) => line.map(realNumber))).toEqual([
+            expect(presentationRows(shiftedCells).map((line) => line.map(realNumber))).toEqual([
                 [4, 3],
                 [2, 1],
             ]);
@@ -660,7 +671,7 @@ describe(`${unitName} unit test (.${testExtension} test file).`, () => {
             expect(CoreFunctions.functions.shiftdim.func).toBe(CoreFunctions.shiftdim);
             expect(CoreFunctions.functions.shiftdim.signature).toBe(CoreFunctions.shiftdimSignature);
             expect(numericLeft.dimension).toEqual([2, 2]);
-            expect(numericLeft.array.map((line) => line.map(realNumber))).toEqual([
+            expect(presentationRows(numericLeft).map((line) => line.map(realNumber))).toEqual([
                 [1, 3],
                 [2, 4],
             ]);
@@ -668,7 +679,7 @@ describe(`${unitName} unit test (.${testExtension} test file).`, () => {
             expect(MultiArray.linearize(numericRight).map(realNumber)).toEqual([1, 2, 3, 4]);
             expect(cellLeft.isCell).toBe(true);
             expect(cellLeft.dimension).toEqual([2, 2]);
-            expect(cellLeft.array.map((line) => line.map(realNumber))).toEqual([
+            expect(presentationRows(cellLeft).map((line) => line.map(realNumber))).toEqual([
                 [1, 3],
                 [2, 4],
             ]);
@@ -678,10 +689,10 @@ describe(`${unitName} unit test (.${testExtension} test file).`, () => {
         it('Should distinguish vector and matrix norm orders 1 and Inf.', () => {
             const vector = MultiArray.firstRow([Complex.create(1), Complex.create(-2), Complex.create(3)]);
             const matrix = new MultiArray([2, 2]);
-            matrix.array[0][0] = Complex.create(1);
-            matrix.array[0][1] = Complex.create(2);
-            matrix.array[1][0] = Complex.create(3);
-            matrix.array[1][1] = Complex.create(4);
+            matrix.array[MultiArrayStorage.rowColumnIndex(matrix.dimension, 0, 0)] = Complex.create(1);
+            matrix.array[MultiArrayStorage.rowColumnIndex(matrix.dimension, 0, 1)] = Complex.create(2);
+            matrix.array[MultiArrayStorage.rowColumnIndex(matrix.dimension, 1, 0)] = Complex.create(3);
+            matrix.array[MultiArrayStorage.rowColumnIndex(matrix.dimension, 1, 1)] = Complex.create(4);
 
             expect(realNumber(CoreFunctions.norm(vector, Complex.create(1)))).toBe(6);
             expect(realNumber(CoreFunctions.norm(vector, Complex.inf_0()))).toBe(3);
@@ -693,10 +704,10 @@ describe(`${unitName} unit test (.${testExtension} test file).`, () => {
 
         it('Should compute matrix spectral norm for default and order 2.', () => {
             const matrix = new MultiArray([2, 2]);
-            matrix.array[0][0] = Complex.create(1);
-            matrix.array[0][1] = Complex.create(2);
-            matrix.array[1][0] = Complex.create(3);
-            matrix.array[1][1] = Complex.create(4);
+            matrix.array[MultiArrayStorage.rowColumnIndex(matrix.dimension, 0, 0)] = Complex.create(1);
+            matrix.array[MultiArrayStorage.rowColumnIndex(matrix.dimension, 0, 1)] = Complex.create(2);
+            matrix.array[MultiArrayStorage.rowColumnIndex(matrix.dimension, 1, 0)] = Complex.create(3);
+            matrix.array[MultiArrayStorage.rowColumnIndex(matrix.dimension, 1, 1)] = Complex.create(4);
             const expected = Math.sqrt((30 + Math.sqrt(884)) / 2);
 
             expect(realNumber(CoreFunctions.norm(matrix))).toBeCloseTo(expected, 10);
@@ -718,7 +729,7 @@ describe(`${unitName} unit test (.${testExtension} test file).`, () => {
             expect(built.field.beta).toEqual(MultiArray.emptyArray());
             expect(result).toBeInstanceOf(MultiArray);
             expect(result.dimension).toEqual([1, 2]);
-            expect(result.array[0].map(realNumber)).toEqual([1, 0]);
+            expect(presentationRows(result)[0].map(realNumber)).toEqual([1, 0]);
         });
 
         it('Should manipulate structure fields through structural helpers.', () => {
@@ -760,7 +771,7 @@ describe(`${unitName} unit test (.${testExtension} test file).`, () => {
             expect(CoreFunctions.functions.cell2struct.func).toBe(CoreFunctions.cell2struct);
             expect(values.isCell).toBe(true);
             expect(values.dimension).toEqual([2, 1]);
-            expect(values.array.map((row) => realNumber(row[0]))).toEqual([1, 2]);
+            expect(presentationRows(values).map((row) => realNumber(row[0]))).toEqual([1, 2]);
             expect(realNumber(rebuiltFromRow.field.alpha)).toBe(1);
             expect(realNumber(rebuiltFromRow.field.beta)).toBe(2);
             expect(realNumber(rebuiltFromColumn.field.alpha)).toBe(1);
@@ -786,10 +797,18 @@ describe(`${unitName} unit test (.${testExtension} test file).`, () => {
             expect((dotDescriptor.field.type as CharString).str).toBe('.');
             expect((dotDescriptor.field.subs as CharString).str).toBe('field');
             expect(descriptorArray.dimension).toEqual([1, 2]);
-            expect((descriptorArray.array[0][0] as Structure).field.type).toEqual(new CharString('()'));
-            expect((descriptorArray.array[0][1] as Structure).field.type).toEqual(new CharString('{}'));
-            expect(((descriptorArray.array[0][0] as Structure).field.subs as MultiArray).array[0].map((value) => value!.toString())).toEqual(['2', ':']);
-            expect(((descriptorArray.array[0][1] as Structure).field.subs as MultiArray).array[0].map((value) => value!.toString())).toEqual(['1']);
+            expect((descriptorArray.array[MultiArrayStorage.rowColumnIndex(descriptorArray.dimension, 0, 0)] as Structure).field.type).toEqual(new CharString('()'));
+            expect((descriptorArray.array[MultiArrayStorage.rowColumnIndex(descriptorArray.dimension, 0, 1)] as Structure).field.type).toEqual(new CharString('{}'));
+            expect(
+                presentationRows((descriptorArray.array[MultiArrayStorage.rowColumnIndex(descriptorArray.dimension, 0, 0)] as Structure).field.subs as MultiArray)[0].map((value) =>
+                    value!.toString(),
+                ),
+            ).toEqual(['2', ':']);
+            expect(
+                presentationRows((descriptorArray.array[MultiArrayStorage.rowColumnIndex(descriptorArray.dimension, 0, 1)] as Structure).field.subs as MultiArray)[0].map((value) =>
+                    value!.toString(),
+                ),
+            ).toEqual(['1']);
         });
     });
 

@@ -15,6 +15,7 @@ import type {
 import { AST } from './AST';
 import { CharString } from './CharString';
 import { MultiArray } from './MultiArray';
+import { ArrayLiteral } from './ArrayLiteral';
 
 /**
  * Access specifier stored in class member metadata.
@@ -271,8 +272,8 @@ class ClassMember {
         if (this.isMetaClassNode(value)) {
             return `?${value.className.id}`;
         }
-        if (MultiArray.isInstanceOf(value) && value.isCell) {
-            const values = MultiArray.linearize(value);
+        if ((AST.isNodeArrayLiteral(value) || MultiArray.isInstanceOf(value)) && value.isCell) {
+            const values = AST.isNodeArrayLiteral(value) ? ArrayLiteral.columnElements(value) : MultiArray.linearize(value);
             const accessList = values.map((item) => {
                 const candidate: unknown = item;
                 if (this.isMetaClassNode(candidate)) {
@@ -305,8 +306,9 @@ class ClassMember {
         if (single) {
             return [single];
         }
-        if (MultiArray.isInstanceOf(attribute.value) && attribute.value.isCell) {
-            const names = MultiArray.linearize(attribute.value).map((item) => this.classNameValue(item));
+        if ((AST.isNodeArrayLiteral(attribute.value) || MultiArray.isInstanceOf(attribute.value)) && attribute.value.isCell) {
+            const values = AST.isNodeArrayLiteral(attribute.value) ? ArrayLiteral.columnElements(attribute.value) : MultiArray.linearize(attribute.value);
+            const names = values.map((item) => this.classNameValue(item));
             if (names.every((item): item is string => Boolean(item))) {
                 return names;
             }

@@ -1,3 +1,5 @@
+import { type MatrixRef } from './ArrayReference';
+import { MatrixStorage } from './MatrixStorage';
 import { type ComplexType, Complex } from './Complex';
 import { CharString } from './CharString';
 import { type ElementType, MultiArray } from './MultiArray';
@@ -6,6 +8,7 @@ import { LAPACK } from './LAPACK';
 import { normalizeNumericMatrix } from './NumericalScale';
 import { type BuiltInFunctionSignature, type StrictNodeExpr, type NodeReturnList, AST, type FunctionSignatureEntry, ReturnHandlerResult } from './AST';
 import { RuntimeValue } from './RuntimeValue';
+import { MultiArrayStorage } from './MultiArrayStorage';
 
 /**
  * Runtime configuration for higher-level linear algebra algorithms.
@@ -150,7 +153,7 @@ abstract class LinearAlgebra {
         }
         const result = new MultiArray([rows, columns], Complex.zero());
         for (let n = 0; n < Math.min((result as MultiArray).dimension[0], (result as MultiArray).dimension[1]); n++) {
-            (result as MultiArray).array[n][n] = Complex.one();
+            MultiArrayStorage.setMatrix(result as MultiArray, n, n, Complex.one());
         }
         return result;
     };
@@ -200,36 +203,36 @@ abstract class LinearAlgebra {
                     if (args[0].dimension[0] === 1 && args[0].dimension[1] > 1) {
                         const n = args[0].dimension[1];
                         result = new MultiArray([n, n]);
-                        result.array = LAPACK.diag(args[0].array[0] as ComplexType[]);
+                        MultiArrayStorage.assignMatrix(result, LAPACK.diag(args[0].array as ComplexType[]));
                     } else if (args[0].dimension[1] === 1 && args[0].dimension[0] > 1) {
                         const n = args[0].dimension[0];
                         result = new MultiArray([n, n]);
-                        result.array = LAPACK.diag(args[0].array.map((row) => row[0]) as ComplexType[]);
+                        MultiArrayStorage.assignMatrix(result, LAPACK.diag(MultiArrayStorage.mapRows(args[0], (row) => row.data[row.offset + 0 * row.increment]) as ComplexType[]));
                     } else {
-                        result = MultiArray.toColumnVector(LAPACK.from_diag(args[0].array as ComplexType[][]));
+                        result = MultiArray.toColumnVector(LAPACK.from_diag(MultiArrayStorage.matrix(args[0]) as MatrixRef<ComplexType>));
                     }
                 } else if (args.length === 2) {
                     const k = Math.floor(Complex.realToNumber(MultiArray.firstElement(args[1]) as ComplexType));
                     if (args[0].dimension[0] === 1 && args[0].dimension[1] > 1) {
                         const n = args[0].dimension[1];
                         result = new MultiArray([n, n]);
-                        result.array = LAPACK.diag(args[0].array[0] as ComplexType[], k);
+                        MultiArrayStorage.assignMatrix(result, LAPACK.diag(args[0].array as ComplexType[], k));
                     } else if (args[0].dimension[1] === 1 && args[0].dimension[0] > 1) {
                         const n = args[0].dimension[0];
                         result = new MultiArray([n, n]);
-                        result.array = LAPACK.diag(args[0].array.map((row) => row[0]) as ComplexType[], k);
+                        MultiArrayStorage.assignMatrix(result, LAPACK.diag(MultiArrayStorage.mapRows(args[0], (row) => row.data[row.offset + 0 * row.increment]) as ComplexType[], k));
                     } else {
-                        result = MultiArray.toColumnVector(LAPACK.from_diag(args[0].array as ComplexType[][], k));
+                        result = MultiArray.toColumnVector(LAPACK.from_diag(MultiArrayStorage.matrix(args[0]) as MatrixRef<ComplexType>, k));
                     }
                 } else {
                     const m = Math.floor(Complex.realToNumber(MultiArray.firstElement(args[1]) as ComplexType));
                     const n = Math.floor(Complex.realToNumber(MultiArray.firstElement(args[2]) as ComplexType));
                     result = new MultiArray([m, n]);
-                    result.array = LAPACK.diag(args[0].array[0] as ComplexType[], 0, [m, n]);
+                    MultiArrayStorage.assignMatrix(result, LAPACK.diag(args[0].array as ComplexType[], 0, [m, n]));
                     if (args[0].dimension[0] === 1 && args[0].dimension[1] > 1) {
-                        result.array = LAPACK.diag(args[0].array[0] as ComplexType[], 0, m, n);
+                        MultiArrayStorage.assignMatrix(result, LAPACK.diag(args[0].array as ComplexType[], 0, m, n));
                     } else if (args[0].dimension[1] === 1 && args[0].dimension[0] > 1) {
-                        result.array = LAPACK.diag(args[0].array.map((row) => row[0]) as ComplexType[], 0, m, n);
+                        MultiArrayStorage.assignMatrix(result, LAPACK.diag(MultiArrayStorage.mapRows(args[0], (row) => row.data[row.offset + 0 * row.increment]) as ComplexType[], 0, m, n));
                     } else {
                         throw new Error('diag: V must be a vector');
                     }
@@ -254,7 +257,10 @@ abstract class LinearAlgebra {
      */
     public static readonly trace = (M: MultiArray): ComplexType => {
         if (M.dimension.length === 2) {
-            return M.array.map((row, i) => (row[i] ? row[i] : Complex.zero())).reduce((p, c) => Complex.add(p as ComplexType, c as ComplexType), Complex.zero()) as ComplexType;
+            return MultiArrayStorage.mapRows(M, (row, i) => (row.data[row.offset + i * row.increment] ? row.data[row.offset + i * row.increment] : Complex.zero())).reduce(
+                (p, c) => Complex.add(p as ComplexType, c as ComplexType),
+                Complex.zero(),
+            ) as ComplexType;
         } else {
             throw new Error('trace: only valid on 2-D objects');
         }
@@ -269,9 +275,9 @@ abstract class LinearAlgebra {
         if (M.dimension.length === 2) {
             const result = new MultiArray([M.dimension[1], M.dimension[0]], undefined, M.isCell);
             for (let i = 0; i < M.dimension[1]; i++) {
-                result.array[i] = new Array(M.dimension[0]);
+                MultiArrayStorage.writeRow(result, i, new Array(M.dimension[0]));
                 for (let j = 0; j < M.dimension[0]; j++) {
-                    result.array[i][j] = func(M.array[j][i]).copy();
+                    result.array[MultiArrayStorage.rowColumnIndex(result.dimension, i, j)] = func(MultiArrayStorage.getMatrix(M, j, i)).copy();
                 }
             }
             result.type = M.type;
@@ -286,10 +292,9 @@ abstract class LinearAlgebra {
      * Transpose each two-dimensional page of an array, preserving higher
      * dimensions.
      *
-     * `MultiArray` stores pages stacked in the physical row axis. This helper
-     * therefore maps through the canonical logical subscript translators
-     * instead of assuming that a page is contiguous in ordinary row-major
-     * storage.
+     * Pages occupy consecutive column-major segments. This helper maps through
+     * logical subscripts to exchange the first two axes without changing the
+     * remaining dimensions or the element-copy protocol.
      *
      * @param M Input array.
      * @param func Optional element transform applied after page transposition.
@@ -305,7 +310,7 @@ abstract class LinearAlgebra {
             [sourceSubscript[0], sourceSubscript[1]] = [resultSubscript[1], resultSubscript[0]];
             const [sourceRow, sourceColumn] = MultiArray.subscriptToMultiArrayRowColumn(M.dimension, sourceSubscript);
             const [resultRow, resultColumn] = MultiArray.linearIndexToMultiArrayRowColumn(result.dimension[0], result.dimension[1], index);
-            result.array[resultRow][resultColumn] = func(M.array[sourceRow][sourceColumn]);
+            result.array[MultiArrayStorage.rowColumnIndex(result.dimension, resultRow, resultColumn)] = func(M.array[MultiArrayStorage.rowColumnIndex(M.dimension, sourceRow, sourceColumn)]);
         }
         result.type = M.type;
         result.isCell = M.isCell;
@@ -465,7 +470,7 @@ abstract class LinearAlgebra {
     private static readonly pageElement = (value: MultiArray, dimensions: number[], row: number, column: number, pageSubscript: number[]): ComplexType => {
         const linear = MultiArray.subscriptToLinearIndex(dimensions, [row, column, ...pageSubscript]);
         const [physicalRow, physicalColumn] = MultiArray.linearIndexToMultiArrayRowColumn(dimensions[0], dimensions[1], linear);
-        return value.array[physicalRow][physicalColumn] as ComplexType;
+        return value.array[MultiArrayStorage.rowColumnIndex(value.dimension, physicalRow, physicalColumn)] as ComplexType;
     };
 
     /**
@@ -480,7 +485,9 @@ abstract class LinearAlgebra {
         const result = new MultiArray([dimensions[0], dimensions[1]]);
         for (let row = 1; row <= dimensions[0]; row++) {
             for (let column = 1; column <= dimensions[1]; column++) {
-                result.array[row - 1][column - 1] = RuntimeValue.copy(LinearAlgebra.pageElement(value, dimensions, row, column, pageSubscript));
+                result.array[MultiArrayStorage.rowColumnIndex(result.dimension, row - 1, column - 1)] = RuntimeValue.copy(
+                    LinearAlgebra.pageElement(value, dimensions, row, column, pageSubscript),
+                );
             }
         }
         MultiArray.setType(result);
@@ -498,7 +505,9 @@ abstract class LinearAlgebra {
         for (let row = 1; row <= page.dimension[0]; row++) {
             for (let column = 1; column <= page.dimension[1]; column++) {
                 const [targetRow, targetColumn] = MultiArray.subscriptToMultiArrayRowColumn(target.dimension, [row, column, ...pageSubscript]);
-                target.array[targetRow][targetColumn] = RuntimeValue.copy(page.array[row - 1][column - 1]);
+                target.array[MultiArrayStorage.rowColumnIndex(target.dimension, targetRow, targetColumn)] = RuntimeValue.copy(
+                    page.array[MultiArrayStorage.rowColumnIndex(page.dimension, row - 1, column - 1)],
+                );
             }
         }
     };
@@ -596,7 +605,7 @@ abstract class LinearAlgebra {
                     }
                     const resultSubscript = [row, column, ...resultPageSubscript];
                     const [resultRow, resultColumn] = MultiArray.subscriptToMultiArrayRowColumn(result.dimension, resultSubscript);
-                    result.array[resultRow][resultColumn] = sum;
+                    result.array[MultiArrayStorage.rowColumnIndex(result.dimension, resultRow, resultColumn)] = sum;
                 }
             }
         }
@@ -661,7 +670,7 @@ abstract class LinearAlgebra {
             const page = LinearAlgebra.pageMatrix(source, dimensions, pageSubscript);
             const reciprocal = page.dimension[0] === page.dimension[1] ? LinearAlgebra.rcond(page) : Complex.rdiv(Complex.one(), LinearAlgebra.cond(page));
             const [row, column] = MultiArray.subscriptToMultiArrayRowColumn(result.dimension, [1, 1, ...pageSubscript]);
-            result.array[row][column] = reciprocal;
+            result.array[MultiArrayStorage.rowColumnIndex(result.dimension, row, column)] = reciprocal;
         }
         MultiArray.setType(result);
         MultiArray.removeSingletonTail(result.dimension);
@@ -886,13 +895,10 @@ abstract class LinearAlgebra {
             const result = new MultiArray([left.dimension[0], right.dimension[1]]);
             BLAS.gemm(
                 Complex.one(),
-                left.array as ComplexType[][],
-                left.dimension[0],
-                left.dimension[1],
-                right.array as ComplexType[][],
-                right.dimension[1],
+                MatrixStorage.submatrix(MultiArrayStorage.matrix(left) as MatrixRef<ComplexType>, 0, 0, left.dimension[0], left.dimension[1]),
+                MatrixStorage.submatrix(MultiArrayStorage.matrix(right) as MatrixRef<ComplexType>, 0, 0, left.dimension[1], right.dimension[1]),
                 Complex.zero(),
-                result.array as ComplexType[][],
+                MatrixStorage.submatrix(MultiArrayStorage.matrix(result) as MatrixRef<ComplexType>, 0, 0, left.dimension[0], right.dimension[1]),
             );
             MultiArray.setType(result);
             return result;
@@ -914,13 +920,10 @@ abstract class LinearAlgebra {
         const result = new MultiArray([left.dimension[0], right.dimension[1]]);
         BLAS.gemm(
             Complex.one(),
-            left.array as ComplexType[][],
-            left.dimension[0],
-            left.dimension[1],
-            right.array as ComplexType[][],
-            right.dimension[1],
+            MatrixStorage.submatrix(MultiArrayStorage.matrix(left) as MatrixRef<ComplexType>, 0, 0, left.dimension[0], left.dimension[1]),
+            MatrixStorage.submatrix(MultiArrayStorage.matrix(right) as MatrixRef<ComplexType>, 0, 0, left.dimension[1], right.dimension[1]),
             Complex.zero(),
-            result.array as ComplexType[][],
+            MatrixStorage.submatrix(MultiArrayStorage.matrix(result) as MatrixRef<ComplexType>, 0, 0, left.dimension[0], right.dimension[1]),
         );
         MultiArray.setType(result);
         return result;
@@ -929,12 +932,12 @@ abstract class LinearAlgebra {
     private static readonly formatDimensions = (value: MultiArray): string => value.dimension.join('x');
 
     private static readonly hermitianEigenExpansion = (matrix: MultiArray, diagonalMap: (value: ComplexType) => ComplexType): MultiArray => {
-        if (!LAPACK.is_hermitian(matrix.array as ComplexType[][])) {
+        if (!LAPACK.is_hermitian(MultiArrayStorage.matrix(matrix) as MatrixRef<ComplexType>)) {
             throw new Error("invalid exponent in '^'.");
         }
-        const decomposition = LAPACK.jacobi_symmetric_hermitian(BLAS.copy(matrix.array as ComplexType[][]) as ComplexType[][], 1000, 1e-14);
+        const decomposition = LAPACK.jacobi_symmetric_hermitian(BLAS.copy(MultiArrayStorage.matrix(matrix) as MatrixRef<ComplexType>) as MatrixRef<ComplexType>, 1000, 1e-14);
         const vectors = new MultiArray([matrix.dimension[0], matrix.dimension[1]]);
-        vectors.array = decomposition.V;
+        MultiArrayStorage.assignMatrix(vectors, decomposition.V);
         const diagonalPowers = MultiArray.toDiagonalMatrix(decomposition.D.map(diagonalMap));
         const vectorsTimesPowers = LinearAlgebra.multiplyMatrices(vectors, diagonalPowers);
         return LinearAlgebra.multiplyMatrices(vectorsTimesPowers, LinearAlgebra.ctranspose(vectors));
@@ -1011,14 +1014,17 @@ abstract class LinearAlgebra {
         }
         const n = M.dimension[0];
         if (n === 0) return Complex.create(1, 0);
-        if (n === 1) return M.array[0][0] as ComplexType;
+        if (n === 1) return MultiArrayStorage.getMatrix(M, 0, 0) as ComplexType;
         if (n === 2) {
-            return Complex.sub(Complex.mul(M.array[0][0] as ComplexType, M.array[1][1] as ComplexType), Complex.mul(M.array[0][1] as ComplexType, M.array[1][0] as ComplexType));
+            return Complex.sub(
+                Complex.mul(MultiArrayStorage.getMatrix(M, 0, 0) as ComplexType, MultiArrayStorage.getMatrix(M, 1, 1) as ComplexType),
+                Complex.mul(MultiArrayStorage.getMatrix(M, 0, 1) as ComplexType, MultiArrayStorage.getMatrix(M, 1, 0) as ComplexType),
+            );
         }
         const { U, swaps } = LinearAlgebra.luDecomposition(M);
         let det = Complex.one();
         for (let i = 0; i < n; i++) {
-            const piv = U.array[i][i] as ComplexType;
+            const piv = MultiArrayStorage.getMatrix(U, i, i) as ComplexType;
             if (Complex.realIsZero(Complex.abs(piv))) return Complex.zero();
             det = Complex.mul(det, piv);
         }
@@ -1042,7 +1048,7 @@ abstract class LinearAlgebra {
     public static readonly luDecomposition = (A: MultiArray): { L: MultiArray; U: MultiArray; P: MultiArray; swaps: number } => {
         const Acopy = MultiArray.copy(A);
         // Factorization (modifies Acopy)
-        const { LU, piv, swaps } = LAPACK.getrf_blocked(Acopy.array as ComplexType[][]);
+        const { LU, piv, swaps } = LAPACK.getrf_blocked(MultiArrayStorage.matrix(Acopy) as MatrixRef<ComplexType>);
         // Construct L, U, P (MATLAB style) - simple wrapper.
         const m = Acopy.dimension[0];
         const n = Acopy.dimension[1];
@@ -1051,7 +1057,7 @@ abstract class LinearAlgebra {
         const P = LinearAlgebra.eye(Complex.create(m)) as MultiArray;
         for (let i = 0; i < minmn; i++) {
             if (piv[i] !== i) {
-                LAPACK.laswp_rows(P.array as ComplexType[][], P.dimension, i, piv[i]);
+                LAPACK.laswp_rows(P, i, piv[i]);
             }
         }
         // Build L and U explicitly if needed (as you had before)
@@ -1060,14 +1066,14 @@ abstract class LinearAlgebra {
         for (let i = 0; i < m; i++) {
             for (let j = 0; j < n; j++) {
                 if (i > j) {
-                    L.array[i][j] = Acopy.array[i][j] as ComplexType;
-                    U.array[i][j] = Complex.zero();
+                    L.array[MultiArrayStorage.rowColumnIndex(L.dimension, i, j)] = Acopy.array[MultiArrayStorage.rowColumnIndex(Acopy.dimension, i, j)] as ComplexType;
+                    U.array[MultiArrayStorage.rowColumnIndex(U.dimension, i, j)] = Complex.zero();
                 } else if (i === j) {
-                    L.array[i][j] = Complex.one();
-                    U.array[i][j] = Acopy.array[i][j] as ComplexType;
+                    L.array[MultiArrayStorage.rowColumnIndex(L.dimension, i, j)] = Complex.one();
+                    U.array[MultiArrayStorage.rowColumnIndex(U.dimension, i, j)] = Acopy.array[MultiArrayStorage.rowColumnIndex(Acopy.dimension, i, j)] as ComplexType;
                 } else {
-                    L.array[i][j] = Complex.zero();
-                    U.array[i][j] = Acopy.array[i][j] as ComplexType;
+                    L.array[MultiArrayStorage.rowColumnIndex(L.dimension, i, j)] = Complex.zero();
+                    U.array[MultiArrayStorage.rowColumnIndex(U.dimension, i, j)] = Acopy.array[MultiArrayStorage.rowColumnIndex(Acopy.dimension, i, j)] as ComplexType;
                 }
             }
         }
@@ -1130,7 +1136,7 @@ abstract class LinearAlgebra {
         // shallow copy to avoid modifying user's matrix
         const Acopy = MultiArray.copy(A) as MultiArray;
         // perform LU (blocked)
-        const { LU, piv, info, swaps } = LAPACK.getrf_blocked(Acopy.array as ComplexType[][]);
+        const { LU, piv, info, swaps } = LAPACK.getrf_blocked(MultiArrayStorage.matrix(Acopy) as MatrixRef<ComplexType>);
         // if singular (info != 0) follow MATLAB-like behavior: return Inf matrix
         if (info !== 0) {
             const n = A.dimension[0];
@@ -1138,7 +1144,7 @@ abstract class LinearAlgebra {
             for (let i = 0; i < n; i++) {
                 for (let j = 0; j < n; j++) {
                     // create complex infinity (real Inf)
-                    result.array[i][j] = Complex.inf_0();
+                    result.array[MultiArrayStorage.rowColumnIndex(result.dimension, i, j)] = Complex.inf_0();
                 }
             }
             MultiArray.setType(result);
@@ -1147,11 +1153,11 @@ abstract class LinearAlgebra {
             // Otherwise compute inverse by solving A * X = I
             const n = A.dimension[0];
             // const I = LinearAlgebra.eye(Complex.create(n)) as MultiArray; // ensure returns MultiArray n x n
-            const I = LAPACK.eye([n, n]);
+            const I = MultiArrayStorage.matrix(LAPACK.eye([n, n])) as MatrixRef<ComplexType>;
             // Solve LU * X = P * I  -> we use getrs: X = inv(A)
-            const getrsResult = LAPACK.getrs(LU as ComplexType[][], piv, I);
-            const result = new MultiArray([getrsResult.length, getrsResult[0].length]);
-            result.array = getrsResult;
+            const getrsResult = LAPACK.getrs(LU as MatrixRef<ComplexType>, piv, I);
+            const result = new MultiArray([getrsResult.rows, MatrixStorage.requiredColumns(getrsResult)]);
+            MultiArrayStorage.assignMatrix(result, getrsResult);
             MultiArray.setType(result);
             return result;
         }
@@ -1312,7 +1318,7 @@ abstract class LinearAlgebra {
             for (let column = 0; column < matrix.dimension[1]; column++) {
                 let sum = 0;
                 for (let row = 0; row < matrix.dimension[0]; row++) {
-                    sum += Complex.realToNumber(Complex.abs(matrix.array[row][column] as ComplexType));
+                    sum += Complex.realToNumber(Complex.abs(matrix.array[MultiArrayStorage.rowColumnIndex(matrix.dimension, row, column)] as ComplexType));
                 }
                 max = Math.max(max, sum);
             }
@@ -1323,7 +1329,7 @@ abstract class LinearAlgebra {
             for (let row = 0; row < matrix.dimension[0]; row++) {
                 let sum = 0;
                 for (let column = 0; column < matrix.dimension[1]; column++) {
-                    sum += Complex.realToNumber(Complex.abs(matrix.array[row][column] as ComplexType));
+                    sum += Complex.realToNumber(Complex.abs(matrix.array[MultiArrayStorage.rowColumnIndex(matrix.dimension, row, column)] as ComplexType));
                 }
                 max = Math.max(max, sum);
             }
@@ -1351,16 +1357,22 @@ abstract class LinearAlgebra {
         if (size === 0) {
             return [];
         }
-        const gram: ComplexType[][] = Array.from({ length: size }, () => Array.from({ length: size }, () => Complex.zero()));
+        const gram: MatrixRef<ComplexType> = MatrixStorage.create<ComplexType>(size, size, (_rowIndex, _columnIndex) => Complex.zero());
         if (rows >= columns) {
             for (let column = 0; column < columns; column++) {
                 for (let otherColumn = column; otherColumn < columns; otherColumn++) {
                     let sum = Complex.zero();
                     for (let row = 0; row < rows; row++) {
-                        sum = Complex.add(sum, Complex.mul(Complex.conj(A.array[row][column] as ComplexType), A.array[row][otherColumn] as ComplexType));
+                        sum = Complex.add(
+                            sum,
+                            Complex.mul(
+                                Complex.conj(A.array[MultiArrayStorage.rowColumnIndex(A.dimension, row, column)] as ComplexType),
+                                A.array[MultiArrayStorage.rowColumnIndex(A.dimension, row, otherColumn)] as ComplexType,
+                            ),
+                        );
                     }
-                    gram[column][otherColumn] = sum;
-                    gram[otherColumn][column] = column === otherColumn ? sum : Complex.conj(sum);
+                    gram.data[gram.offset + column + otherColumn * gram.leadingDimension] = sum;
+                    gram.data[gram.offset + otherColumn + column * gram.leadingDimension] = column === otherColumn ? sum : Complex.conj(sum);
                 }
             }
         } else {
@@ -1368,15 +1380,21 @@ abstract class LinearAlgebra {
                 for (let otherRow = row; otherRow < rows; otherRow++) {
                     let sum = Complex.zero();
                     for (let column = 0; column < columns; column++) {
-                        sum = Complex.add(sum, Complex.mul(A.array[row][column] as ComplexType, Complex.conj(A.array[otherRow][column] as ComplexType)));
+                        sum = Complex.add(
+                            sum,
+                            Complex.mul(
+                                A.array[MultiArrayStorage.rowColumnIndex(A.dimension, row, column)] as ComplexType,
+                                Complex.conj(A.array[MultiArrayStorage.rowColumnIndex(A.dimension, otherRow, column)] as ComplexType),
+                            ),
+                        );
                     }
-                    gram[row][otherRow] = sum;
-                    gram[otherRow][row] = row === otherRow ? sum : Complex.conj(sum);
+                    gram.data[gram.offset + row + otherRow * gram.leadingDimension] = sum;
+                    gram.data[gram.offset + otherRow + row * gram.leadingDimension] = row === otherRow ? sum : Complex.conj(sum);
                 }
             }
         }
         const gramMatrix = new MultiArray([size, size]);
-        gramMatrix.array = gram;
+        MultiArrayStorage.assignMatrix(gramMatrix, gram);
         MultiArray.setType(gramMatrix);
         const { D } = LAPACK.eig_hermitian(gramMatrix);
         return (MultiArray.linearize(D) as ComplexType[]).map((value) => Math.max(0, Complex.realToNumber(value))).sort((left, right) => left - right);
@@ -1401,15 +1419,15 @@ abstract class LinearAlgebra {
      * @returns Estimated rank.
      */
     private static readonly rankByElimination = (A: MultiArray, tolerance: number): number => {
-        const work = (A.array as ComplexType[][]).map((row) => row.map((value) => Complex.create(Complex.realToNumber(value), Complex.imagToNumber(value))));
+        const work = MatrixStorage.map(MultiArrayStorage.matrix(A) as MatrixRef<ComplexType>, (value) => Complex.create(Complex.realToNumber(value), Complex.imagToNumber(value)));
         const rows = A.dimension[0];
         const columns = A.dimension[1];
         let rank = 0;
         for (let column = 0; column < columns && rank < rows; column++) {
             let pivotRow = rank;
-            let pivotAbs = Complex.realToNumber(Complex.abs(work[pivotRow][column]));
+            let pivotAbs = Complex.realToNumber(Complex.abs(work.data[work.offset + pivotRow + column * work.leadingDimension]));
             for (let row = rank + 1; row < rows; row++) {
-                const candidateAbs = Complex.realToNumber(Complex.abs(work[row][column]));
+                const candidateAbs = Complex.realToNumber(Complex.abs(work.data[work.offset + row + column * work.leadingDimension]));
                 if (candidateAbs > pivotAbs) {
                     pivotAbs = candidateAbs;
                     pivotRow = row;
@@ -1419,18 +1437,19 @@ abstract class LinearAlgebra {
                 continue;
             }
             if (pivotRow !== rank) {
-                const tmp = work[rank];
-                work[rank] = work[pivotRow];
-                work[pivotRow] = tmp;
+                MatrixStorage.swapRows(work, rank, pivotRow);
             }
-            const pivot = work[rank][column];
+            const pivot = work.data[work.offset + rank + column * work.leadingDimension];
             for (let row = rank + 1; row < rows; row++) {
-                const factor = Complex.rdiv(work[row][column], pivot);
+                const factor = Complex.rdiv(work.data[work.offset + row + column * work.leadingDimension], pivot);
                 if (Complex.realIsZero(Complex.abs(factor))) {
                     continue;
                 }
                 for (let otherColumn = column; otherColumn < columns; otherColumn++) {
-                    work[row][otherColumn] = Complex.sub(work[row][otherColumn], Complex.mul(factor, work[rank][otherColumn]));
+                    work.data[work.offset + row + otherColumn * work.leadingDimension] = Complex.sub(
+                        work.data[work.offset + row + otherColumn * work.leadingDimension],
+                        Complex.mul(factor, work.data[work.offset + rank + otherColumn * work.leadingDimension]),
+                    );
                 }
             }
             rank++;
@@ -1452,7 +1471,9 @@ abstract class LinearAlgebra {
         const result = new MultiArray([rows, columns]);
         for (let row = 0; row < rows; row++) {
             for (let column = 0; column < columns; column++) {
-                result.array[row][column] = RuntimeValue.copy(source.array[rowStart + row][columnStart + column]) as ComplexType;
+                result.array[MultiArrayStorage.rowColumnIndex(result.dimension, row, column)] = RuntimeValue.copy(
+                    MultiArrayStorage.getMatrix(source, rowStart + row, columnStart + column),
+                ) as ComplexType;
             }
         }
         MultiArray.setType(result);
@@ -1473,15 +1494,15 @@ abstract class LinearAlgebra {
         const result = new MultiArray([size, columns]);
         for (let column = 0; column < columns; column++) {
             for (let row = size - 1; row >= 0; row--) {
-                let value = RuntimeValue.copy(rightHandSide.array[row][column]) as ComplexType;
+                let value = RuntimeValue.copy(MultiArrayStorage.getMatrix(rightHandSide, row, column)) as ComplexType;
                 for (let inner = row + 1; inner < size; inner++) {
-                    value = Complex.sub(value, Complex.mul(upper.array[row][inner] as ComplexType, result.array[inner][column] as ComplexType));
+                    value = Complex.sub(value, Complex.mul(MultiArrayStorage.getMatrix(upper, row, inner) as ComplexType, MultiArrayStorage.getMatrix(result, inner, column) as ComplexType));
                 }
-                const diagonal = upper.array[row][row] as ComplexType;
+                const diagonal = MultiArrayStorage.getMatrix(upper, row, row) as ComplexType;
                 if (Complex.realIsZero(Complex.abs(diagonal))) {
                     throw new EvalError(`operator ${operatorName}: matrix is singular to working precision.`);
                 }
-                result.array[row][column] = Complex.rdiv(value, diagonal);
+                MultiArrayStorage.setMatrix(result, row, column, Complex.rdiv(value, diagonal));
             }
         }
         MultiArray.setType(result);
@@ -1502,15 +1523,15 @@ abstract class LinearAlgebra {
         const result = new MultiArray([size, columns]);
         for (let column = 0; column < columns; column++) {
             for (let row = 0; row < size; row++) {
-                let value = RuntimeValue.copy(rightHandSide.array[row][column]) as ComplexType;
+                let value = RuntimeValue.copy(MultiArrayStorage.getMatrix(rightHandSide, row, column)) as ComplexType;
                 for (let inner = 0; inner < row; inner++) {
-                    value = Complex.sub(value, Complex.mul(lower.array[row][inner] as ComplexType, result.array[inner][column] as ComplexType));
+                    value = Complex.sub(value, Complex.mul(MultiArrayStorage.getMatrix(lower, row, inner) as ComplexType, MultiArrayStorage.getMatrix(result, inner, column) as ComplexType));
                 }
-                const diagonal = lower.array[row][row] as ComplexType;
+                const diagonal = MultiArrayStorage.getMatrix(lower, row, row) as ComplexType;
                 if (Complex.realIsZero(Complex.abs(diagonal))) {
                     throw new EvalError(`operator ${operatorName}: matrix is singular to working precision.`);
                 }
-                result.array[row][column] = Complex.rdiv(value, diagonal);
+                MultiArrayStorage.setMatrix(result, row, column, Complex.rdiv(value, diagonal));
             }
         }
         MultiArray.setType(result);
@@ -1555,7 +1576,8 @@ abstract class LinearAlgebra {
         const padded = new MultiArray([columns, B.dimension[1]]);
         for (let row = 0; row < columns; row++) {
             for (let column = 0; column < B.dimension[1]; column++) {
-                padded.array[row][column] = row < rows ? RuntimeValue.copy(leadingSolution.array[row][column]) : Complex.zero();
+                padded.array[MultiArrayStorage.rowColumnIndex(padded.dimension, row, column)] =
+                    row < rows ? RuntimeValue.copy(leadingSolution.array[MultiArrayStorage.rowColumnIndex(leadingSolution.dimension, row, column)]) : Complex.zero();
             }
         }
         MultiArray.setType(padded);
@@ -1630,34 +1652,39 @@ abstract class LinearAlgebra {
             m = LinearAlgebra.transpose(m) as MultiArray;
         }
         /* Just make a single matrix */
-        for (i = 0; i < A.dimension[0]; i++) {
-            A.array[i].push(m.array[0][i]);
-        }
+        const appendedColumn = A.dimension[1];
+        for (i = 0; i < A.dimension[0]; i++) A.array[appendedColumn * A.dimension[0] + i] = m.array[MultiArrayStorage.rowColumnIndex(m.dimension, 0, i)];
         const n = A.dimension[0];
         for (i = 0; i < n; i++) {
             /* Search for maximum in this column */
-            let maxEl = Complex.abs(A.array[i][i] as ComplexType),
+            let maxEl = Complex.abs(A.array[MultiArrayStorage.rowColumnIndex(A.dimension, i, i)] as ComplexType),
                 maxRow = i;
             for (k = i + 1; k < n; k++) {
-                if (Complex.realGreaterThan(Complex.abs(A.array[k][i] as ComplexType), maxEl.re)) {
-                    maxEl = Complex.abs(A.array[k][i] as ComplexType);
+                if (Complex.realGreaterThan(Complex.abs(A.array[MultiArrayStorage.rowColumnIndex(A.dimension, k, i)] as ComplexType), maxEl.re)) {
+                    maxEl = Complex.abs(A.array[MultiArrayStorage.rowColumnIndex(A.dimension, k, i)] as ComplexType);
                     maxRow = k;
                 }
             }
             /* Swap maximum row with current row (column by column) */
             for (k = i; k < n + 1; k++) {
-                const tmp = A.array[maxRow][k];
-                A.array[maxRow][k] = A.array[i][k];
-                A.array[i][k] = tmp;
+                const tmp = A.array[MultiArrayStorage.rowColumnIndex(A.dimension, maxRow, k)];
+                A.array[MultiArrayStorage.rowColumnIndex(A.dimension, maxRow, k)] = A.array[MultiArrayStorage.rowColumnIndex(A.dimension, i, k)];
+                A.array[MultiArrayStorage.rowColumnIndex(A.dimension, i, k)] = tmp;
             }
             /* Make all rows below this one 0 in current column */
             for (k = i + 1; k < n; k++) {
-                const c = Complex.rdiv(Complex.neg(A.array[k][i] as ComplexType), A.array[i][i] as ComplexType);
+                const c = Complex.rdiv(
+                    Complex.neg(A.array[MultiArrayStorage.rowColumnIndex(A.dimension, k, i)] as ComplexType),
+                    A.array[MultiArrayStorage.rowColumnIndex(A.dimension, i, i)] as ComplexType,
+                );
                 for (j = i; j < n + 1; j++) {
                     if (i === j) {
-                        A.array[k][j] = Complex.zero();
+                        A.array[MultiArrayStorage.rowColumnIndex(A.dimension, k, j)] = Complex.zero();
                     } else {
-                        A.array[k][j] = Complex.add(A.array[k][j] as ComplexType, Complex.mul(c, A.array[i][j] as ComplexType));
+                        A.array[MultiArrayStorage.rowColumnIndex(A.dimension, k, j)] = Complex.add(
+                            A.array[MultiArrayStorage.rowColumnIndex(A.dimension, k, j)] as ComplexType,
+                            Complex.mul(c, A.array[MultiArrayStorage.rowColumnIndex(A.dimension, i, j)] as ComplexType),
+                        );
                     }
                 }
             }
@@ -1665,9 +1692,15 @@ abstract class LinearAlgebra {
         /* Solve equation Mx=m for an upper triangular matrix M */
         const X = new MultiArray([1, n], Complex.zero());
         for (i = n - 1; i > -1; i--) {
-            X.array[0][i] = Complex.rdiv(A.array[i][n] as ComplexType, A.array[i][i] as ComplexType);
+            X.array[MultiArrayStorage.rowColumnIndex(X.dimension, 0, i)] = Complex.rdiv(
+                A.array[MultiArrayStorage.rowColumnIndex(A.dimension, i, n)] as ComplexType,
+                A.array[MultiArrayStorage.rowColumnIndex(A.dimension, i, i)] as ComplexType,
+            );
             for (k = i - 1; k > -1; k--) {
-                A.array[k][n] = Complex.sub(A.array[k][n] as ComplexType, Complex.mul(A.array[k][i] as ComplexType, X.array[0][i] as ComplexType));
+                A.array[MultiArrayStorage.rowColumnIndex(A.dimension, k, n)] = Complex.sub(
+                    A.array[MultiArrayStorage.rowColumnIndex(A.dimension, k, n)] as ComplexType,
+                    Complex.mul(A.array[MultiArrayStorage.rowColumnIndex(A.dimension, k, i)] as ComplexType, X.array[MultiArrayStorage.rowColumnIndex(X.dimension, 0, i)] as ComplexType),
+                );
             }
         }
         MultiArray.setType(X);
@@ -1729,13 +1762,13 @@ abstract class LinearAlgebra {
         const outStride: number[] = new Array(ndims);
         outStride[0] = 1;
         for (let k = 1; k < ndims; k++) outStride[k] = outStride[k - 1] * outDim[k - 1];
-        /* Prepare result and preallocate physical storage */
+        /* Prepare result and preallocate canonical linear storage */
         const result = new MultiArray(outDim);
         const tailProd = outDim.slice(2).reduce((p, c) => p * c, 1);
         const resultPhysicalRows = outDim[0] * Math.max(1, tailProd);
         const resultPhysicalCols = outDim[1] ?? 1;
-        result.array = new Array(resultPhysicalRows);
-        for (let r = 0; r < resultPhysicalRows; r++) result.array[r] = new Array(resultPhysicalCols);
+        result.array = new Array<ElementType>(resultPhysicalRows * resultPhysicalCols);
+
         /* precompute page lengths (for mapping linear -> (row,col)) */
         const pageLengthA = dims[0] * dims[1];
         const pageLengthOut = outDim[0] * outDim[1];
@@ -1750,36 +1783,42 @@ abstract class LinearAlgebra {
                     outLin += idx_k * outStride[k];
                 }
             }
-            /* map full linear index -> physical (aRow, aCol) using page arithmetic */
+            /* map full linear index -> presentation (aRow, aCol) using page arithmetic */
             const pageA = Math.floor(linIdx / pageLengthA);
             const indexPageA = linIdx - pageA * pageLengthA; /* linIdx % pageLengthA */
             const aRow = pageA * dims[0] + (indexPageA % dims[0]);
             const aCol = Math.floor(indexPageA / dims[0]);
             /* defensive checks */
-            if (!A.array[aRow] || typeof A.array[aRow][aCol] === 'undefined') {
+            if (!MultiArrayStorage.row(A, aRow) || typeof A.array[MultiArrayStorage.rowColumnIndex(A.dimension, aRow, aCol)] === 'undefined') {
                 throw new Error(`dot_fast: invalid access to A at physical [${aRow},${aCol}] (linIdx=${linIdx}).`);
             }
-            if (!B.array[aRow] || typeof B.array[aRow][aCol] === 'undefined') {
+            if (!MultiArrayStorage.row(B, aRow) || typeof B.array[MultiArrayStorage.rowColumnIndex(B.dimension, aRow, aCol)] === 'undefined') {
                 throw new Error(`dot_fast: invalid access to B at physical [${aRow},${aCol}] (linIdx=${linIdx}).`);
             }
-            const aVal = A.array[aRow][aCol] as ComplexType;
-            const bVal = B.array[aRow][aCol] as ComplexType;
+            const aVal = A.array[MultiArrayStorage.rowColumnIndex(A.dimension, aRow, aCol)] as ComplexType;
+            const bVal = B.array[MultiArrayStorage.rowColumnIndex(B.dimension, aRow, aCol)] as ComplexType;
             const prod = Complex.mul(Complex.conj(aVal), bVal);
-            /* map outLin -> physical (rRow, rCol) for result using out page arithmetic */
+            /* map outLin -> presentation (rRow, rCol) for result using out page arithmetic */
             const pageOut = Math.floor(outLin / pageLengthOut);
             const indexPageOut = outLin - pageOut * pageLengthOut;
             const rRow = pageOut * outDim[0] + (indexPageOut % outDim[0]);
             const rCol = Math.floor(indexPageOut / outDim[0]);
             /* accumulate into result */
-            if (typeof result.array[rRow][rCol] === 'undefined' || result.array[rRow][rCol] === null) {
-                result.array[rRow][rCol] = Complex.copy(prod);
+            if (
+                typeof result.array[MultiArrayStorage.rowColumnIndex(result.dimension, rRow, rCol)] === 'undefined' ||
+                result.array[MultiArrayStorage.rowColumnIndex(result.dimension, rRow, rCol)] === null
+            ) {
+                result.array[MultiArrayStorage.rowColumnIndex(result.dimension, rRow, rCol)] = Complex.copy(prod);
             } else {
-                result.array[rRow][rCol] = Complex.add(result.array[rRow][rCol] as ComplexType, prod);
+                result.array[MultiArrayStorage.rowColumnIndex(result.dimension, rRow, rCol)] = Complex.add(
+                    result.array[MultiArrayStorage.rowColumnIndex(result.dimension, rRow, rCol)] as ComplexType,
+                    prod,
+                );
             }
         }
         MultiArray.setType(result);
         if (outSize === 1) {
-            return result.array[0][0] as ComplexType;
+            return result.array[MultiArrayStorage.rowColumnIndex(result.dimension, 0, 0)] as ComplexType;
         }
         return result;
     };
@@ -1899,7 +1938,7 @@ abstract class LinearAlgebra {
         /* Fill C.array directly by linear conversion → (r,c). */
         for (let lin = 0; lin < Ac.length; lin++) {
             const [r, c] = MultiArray.linearIndexToMultiArrayRowColumn(C.dimension[0], C.dimension[1], lin);
-            C.array[r][c] = Cc[lin] ?? Complex.zero();
+            C.array[MultiArrayStorage.rowColumnIndex(C.dimension, r, c)] = Cc[lin] ?? Complex.zero();
         }
         MultiArray.setType(C);
         return C;
@@ -1938,12 +1977,12 @@ abstract class LinearAlgebra {
         // Compute Kronecker product
         for (let i = 0; i < m; i++) {
             for (let j = 0; j < n; j++) {
-                const aij = MA.array[i][j] as ComplexType;
+                const aij = MA.array[MultiArrayStorage.rowColumnIndex(MA.dimension, i, j)] as ComplexType;
                 for (let i2 = 0; i2 < p; i2++) {
                     for (let j2 = 0; j2 < q; j2++) {
-                        const bij = MB.array[i2][j2] as ComplexType;
+                        const bij = MB.array[MultiArrayStorage.rowColumnIndex(MB.dimension, i2, j2)] as ComplexType;
                         const value = Complex.mul(aij, bij);
-                        C.array[i * p + i2][j * q + j2] = value;
+                        C.array[MultiArrayStorage.rowColumnIndex(C.dimension, i * p + i2, j * q + j2)] = value;
                     }
                 }
             }
@@ -1965,32 +2004,32 @@ abstract class LinearAlgebra {
     public static readonly qrPhaseNormalize = (phis: ComplexType[], R: MultiArray, Q?: MultiArray): void => {
         const kmax = Math.min(R.dimension[0], R.dimension[1]);
         for (let k = 0; k < kmax; k++) {
-            if (Complex.realIsZero(Complex.abs(R.array[k][k] as ComplexType))) continue; // nothing to normalize
+            if (Complex.realIsZero(Complex.abs(R.array[MultiArrayStorage.rowColumnIndex(R.dimension, k, k)] as ComplexType))) continue; // nothing to normalize
             const phi = Complex.neg(phis[k]);
             // divide row k, columns k..n-1 by phi  (R[k,*] := R[k,*] / phi)
             for (let j = k; j < R.dimension[1]; j++) {
-                R.array[k][j] = Complex.rdiv(R.array[k][j] as ComplexType, phi);
+                R.array[MultiArrayStorage.rowColumnIndex(R.dimension, k, j)] = Complex.rdiv(R.array[MultiArrayStorage.rowColumnIndex(R.dimension, k, j)] as ComplexType, phi);
             }
             if (typeof Q !== 'undefined') {
                 // multiply column k of Q by phi (Q[:,k] := Q[:,k] * phi)
                 for (let i = 0; i < Q.dimension[0]; i++) {
-                    Q.array[i][k] = Complex.mul(Q.array[i][k] as ComplexType, phi);
+                    Q.array[MultiArrayStorage.rowColumnIndex(Q.dimension, i, k)] = Complex.mul(Q.array[MultiArrayStorage.rowColumnIndex(Q.dimension, i, k)] as ComplexType, phi);
                 }
             }
         }
-        if (Complex.imagGreaterThan(Complex.abs(R.array[0][0] as ComplexType), LinearAlgebra.settings.qrPhaseEpsilon)) {
+        if (Complex.imagGreaterThan(Complex.abs(R.array[MultiArrayStorage.rowColumnIndex(R.dimension, 0, 0)] as ComplexType), LinearAlgebra.settings.qrPhaseEpsilon)) {
             throw new Error('Phase normalization error: R(1,1) should be real.');
         }
-        if (Complex.realGreaterThan(R.array[0][0] as ComplexType, 0)) {
+        if (Complex.realGreaterThan(R.array[MultiArrayStorage.rowColumnIndex(R.dimension, 0, 0)] as ComplexType, 0)) {
             // apply signal flip
             // R(1,:) *= -1
             for (let j = 0; j < R.dimension[1]; j++) {
-                R.array[0][j] = Complex.neg(R.array[0][j] as ComplexType);
+                R.array[MultiArrayStorage.rowColumnIndex(R.dimension, 0, j)] = Complex.neg(R.array[MultiArrayStorage.rowColumnIndex(R.dimension, 0, j)] as ComplexType);
             }
             if (typeof Q !== 'undefined') {
                 // Q(:,1) *= -1
                 for (let i = 0; i < Q.dimension[0]; i++) {
-                    Q.array[i][0] = Complex.neg(Q.array[i][0] as ComplexType);
+                    Q.array[MultiArrayStorage.rowColumnIndex(Q.dimension, i, 0)] = Complex.neg(Q.array[MultiArrayStorage.rowColumnIndex(Q.dimension, i, 0)] as ComplexType);
                 }
             }
         }
@@ -2148,14 +2187,14 @@ abstract class LinearAlgebra {
 
             // 🔧 APPLY PHASE ONLY FROM DIAGONAL TO THE RIGHT
             for (let j = k; j < L.dimension[1]; j++) {
-                L.array[k][j] = Complex.mul(L.array[k][j] as ComplexType, phi);
+                L.array[MultiArrayStorage.rowColumnIndex(L.dimension, k, j)] = Complex.mul(L.array[MultiArrayStorage.rowColumnIndex(L.dimension, k, j)] as ComplexType, phi);
             }
 
             if (Q) {
                 const phiConj = Complex.conj(phi);
                 // ✅ APPLY TO COLUMN k OF Q
                 for (let i = 0; i < Q.dimension[0]; i++) {
-                    Q.array[i][k] = Complex.mul(Q.array[i][k] as ComplexType, phiConj);
+                    Q.array[MultiArrayStorage.rowColumnIndex(Q.dimension, i, k)] = Complex.mul(Q.array[MultiArrayStorage.rowColumnIndex(Q.dimension, i, k)] as ComplexType, phiConj);
                 }
             }
         }
@@ -2313,7 +2352,7 @@ abstract class LinearAlgebra {
         // ---------------------------
         if (result === 1) {
             const D_col = MultiArray.toColumnVector(LAPACK.steqr_values(diag, offdiag));
-            if (!D_col || !D_col.array || D_col.dimension[0] !== n) {
+            if (!D_col || !MultiArrayStorage.matrix(D_col) || D_col.dimension[0] !== n) {
                 throw new Error('eigDecomposition: steqr_values returned invalid MultiArray');
             }
 
@@ -2325,7 +2364,7 @@ abstract class LinearAlgebra {
 
             // otherwise build index array and sort by numeric real part
             const Draw: ComplexType[] = new Array(n);
-            for (let i = 0; i < n; i++) Draw[i] = D_col.array[i][0] as ComplexType;
+            for (let i = 0; i < n; i++) Draw[i] = D_col.array[MultiArrayStorage.rowColumnIndex(D_col.dimension, i, 0)] as ComplexType;
 
             const idx = Array.from({ length: n }, (_, i) => i).sort((a, b) => {
                 const ai = Complex.realToNumber(Draw[a]);
@@ -2346,8 +2385,8 @@ abstract class LinearAlgebra {
                 throw new Error('eigDecomposition: steqr_vectors returned invalid result');
             }
             const Dcol_raw: MultiArray = MultiArray.toDiagonalMatrix(tridiagRes.D);
-            const Z: MultiArray = new MultiArray([tridiagRes.V.length, tridiagRes.V[0].length]);
-            Z.array = tridiagRes.V;
+            const Z: MultiArray = new MultiArray([tridiagRes.V.rows, MatrixStorage.requiredColumns(tridiagRes.V)]);
+            MultiArrayStorage.assignMatrix(Z, tridiagRes.V);
 
             if (Dcol_raw.dimension[0] !== n) {
                 throw new Error('eigDecomposition: steqr_vectors returned D of unexpected size');
@@ -2360,14 +2399,21 @@ abstract class LinearAlgebra {
             const Q0 = LAPACK.orgtr_blocked_w(Acopy, taus, nb); // MultiArray n x n
             const Vout = new MultiArray([n, n]);
             // init zeros (defensive)
-            for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) Vout.array[i][j] = Complex.zero();
+            for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) Vout.array[MultiArrayStorage.rowColumnIndex(Vout.dimension, i, j)] = Complex.zero();
 
-            BLAS.gemm_block(Q0.array as ComplexType[][], Z.array as ComplexType[][], Vout.array as ComplexType[][], Complex.one(), Complex.zero(), nb);
+            BLAS.gemm_block(
+                MultiArrayStorage.matrix(Q0) as MatrixRef<ComplexType>,
+                MultiArrayStorage.matrix(Z) as MatrixRef<ComplexType>,
+                MultiArrayStorage.matrix(Vout) as MatrixRef<ComplexType>,
+                Complex.one(),
+                Complex.zero(),
+                nb,
+            );
             MultiArray.setType(Vout);
 
             // extract eigenvalue list from Dcol_raw
             const Draw2: ComplexType[] = new Array(n);
-            for (let i = 0; i < n; i++) Draw2[i] = Dcol_raw.array[i][0] as ComplexType;
+            for (let i = 0; i < n; i++) Draw2[i] = Dcol_raw.array[MultiArrayStorage.rowColumnIndex(Dcol_raw.dimension, i, 0)] as ComplexType;
 
             // sorting indices
             const idx =
@@ -2387,7 +2433,7 @@ abstract class LinearAlgebra {
             for (let col = 0; col < n; col++) {
                 const s = idx[col];
                 for (let row = 0; row < n; row++) {
-                    V_sorted.array[row][col] = Vout.array[row][s];
+                    V_sorted.array[MultiArrayStorage.rowColumnIndex(V_sorted.dimension, row, col)] = Vout.array[MultiArrayStorage.rowColumnIndex(Vout.dimension, row, s)];
                 }
             }
             MultiArray.setType(D_sorted);
@@ -2398,12 +2444,12 @@ abstract class LinearAlgebra {
             } else {
                 // result === 3 -> build tridiagonal T from diag/offdiag
                 const T = new MultiArray([n, n]);
-                for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) T.array[i][j] = Complex.zero();
+                for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) T.array[MultiArrayStorage.rowColumnIndex(T.dimension, i, j)] = Complex.zero();
                 for (let i = 0; i < n; i++) {
-                    T.array[i][i] = diag[i];
+                    T.array[MultiArrayStorage.rowColumnIndex(T.dimension, i, i)] = diag[i];
                     if (i < n - 1) {
-                        T.array[i][i + 1] = offdiag[i];
-                        T.array[i + 1][i] = Complex.conj(offdiag[i]);
+                        T.array[MultiArrayStorage.rowColumnIndex(T.dimension, i, i + 1)] = offdiag[i];
+                        T.array[MultiArrayStorage.rowColumnIndex(T.dimension, i + 1, i)] = Complex.conj(offdiag[i]);
                     }
                 }
                 MultiArray.setType(T);
@@ -2437,8 +2483,8 @@ abstract class LinearAlgebra {
         }
         for (let row = 0; row < A.dimension[0]; row++) {
             for (let column = 0; column < A.dimension[1]; column++) {
-                const value = A.array[row][column];
-                const reflected = A.array[column][row];
+                const value = A.array[MultiArrayStorage.rowColumnIndex(A.dimension, row, column)];
+                const reflected = A.array[MultiArrayStorage.rowColumnIndex(A.dimension, column, row)];
                 if (!Complex.isInstanceOf(value) || !Complex.isInstanceOf(reflected) || !Complex.realIsFinite(value) || !Complex.imagIsFinite(value)) {
                     throw new EvalError('eig: input must contain finite numeric values.');
                 }
@@ -2451,11 +2497,11 @@ abstract class LinearAlgebra {
         const n = A.dimension[0];
         // The solver returns ascending eigenpairs. Keep columns paired for every order.
         if (order === 'desc') {
-            if (result === 1) decomposition.D.array.reverse();
+            if (result === 1) MultiArrayStorage.reverseRows(decomposition.D);
             else {
-                for (const row of decomposition.V!.array) row.reverse();
-                decomposition.D.array.reverse();
-                for (const row of decomposition.D.array) row.reverse();
+                for (const row of MultiArrayStorage.rowReferences(decomposition.V!)) MultiArrayStorage.reverseVector(row);
+                MultiArrayStorage.reverseRows(decomposition.D);
+                for (const row of MultiArrayStorage.rowReferences(decomposition.D)) MultiArrayStorage.reverseVector(row);
             }
         }
         return {

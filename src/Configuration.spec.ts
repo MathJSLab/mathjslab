@@ -1,4 +1,5 @@
 /// <reference types="jest" />
+import { MultiArrayStorage } from './MultiArrayStorage';
 import path from 'node:path';
 import { CharString } from './CharString';
 import { Complex } from './Complex';
@@ -33,22 +34,22 @@ describe(`${unitName} unit test (.${testExtension} test file).`, () => {
 
             expect(message.str).toBe("Configuration parameter 'real' set to 'number'");
             expect(result.dimension).toEqual([1, 2]);
-            expect((result.array[0][0] as CharString).str).toBe('real');
-            expect((result.array[0][1] as CharString).str).toBe('number');
+            expect((result.array[MultiArrayStorage.rowColumnIndex(result.dimension, 0, 0)] as CharString).str).toBe('real');
+            expect((result.array[MultiArrayStorage.rowColumnIndex(result.dimension, 0, 1)] as CharString).str).toBe('number');
         });
 
         it('Should apply multiple configuration values from a cell array.', () => {
             const config = new MultiArray([2, 2], null, true);
-            config.array = [
+            MultiArrayStorage.assignRows(config, [
                 [new CharString('blockSize'), Complex.create(32)],
                 [new CharString('crypto'), Complex.true()],
-            ];
+            ]);
 
             const message = Configuration.configure(config);
             const result = Configuration.getconfig(new CharString('blockSize'));
 
             expect(message.str).toBe('2 configuration values set.');
-            expect(Complex.realToNumber(result.array[0][1] as ReturnType<typeof Complex.create>)).toBe(32);
+            expect(Complex.realToNumber(result.array[MultiArrayStorage.rowColumnIndex(result.dimension, 0, 1)] as ReturnType<typeof Complex.create>)).toBe(32);
         });
 
         it('Should reset all configuration values to defaults with no arguments.', () => {
@@ -58,7 +59,7 @@ describe(`${unitName} unit test (.${testExtension} test file).`, () => {
             const result = Configuration.getconfig(new CharString('real'));
 
             expect(message.str).toBe('All configuration set to default values.');
-            expect((result.array[0][1] as CharString).str).toBe('decimal');
+            expect((result.array[MultiArrayStorage.rowColumnIndex(result.dimension, 0, 1)] as CharString).str).toBe('decimal');
         });
     });
 

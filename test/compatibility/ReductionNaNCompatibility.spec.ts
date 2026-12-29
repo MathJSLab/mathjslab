@@ -1,4 +1,5 @@
 /// <reference types="jest" />
+import { MultiArrayStorage } from '../../src/MultiArrayStorage';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { Interpreter } from '../../src/Interpreter';
@@ -113,14 +114,14 @@ describe('Numeric sum/prod NaN compatibility contracts', () => {
         const result = CoreFunctions[name](input, Complex.create(3), CharString.create('omitnan'));
         if (!MultiArray.isInstanceOf(result)) throw new Error('expected array');
         expect(result).not.toBe(input);
-        expect(result.array[0][0]).not.toBe(original);
-        expect(input.array[0][0]).toBe(original);
-        expect(input.array[0][1]).toBe(missing);
+        expect(result.array[MultiArrayStorage.rowColumnIndex(result.dimension, 0, 0)]).not.toBe(original);
+        expect(input.array[MultiArrayStorage.rowColumnIndex(input.dimension, 0, 0)]).toBe(original);
+        expect(input.array[MultiArrayStorage.rowColumnIndex(input.dimension, 0, 1)]).toBe(missing);
         expect(Complex.realToNumber(original)).toBe(2);
         expect(Complex.realIsNaN(missing)).toBe(true);
         const empty = CoreFunctions[name](new MultiArray([0, 2]));
         if (!MultiArray.isInstanceOf(empty)) throw new Error('expected identities');
-        expect(empty.array[0][0]).not.toBe(empty.array[0][1]);
+        expect(empty.array[MultiArrayStorage.rowColumnIndex(empty.dimension, 0, 0)]).not.toBe(empty.array[MultiArrayStorage.rowColumnIndex(empty.dimension, 0, 1)]);
         expect(() => CoreFunctions[name](input, CharString.create('omitnan'), Complex.one())).toThrow('expected DIM/VECDIM');
     });
     test('retains suspended argument order and recovers after invalid options', async () => {

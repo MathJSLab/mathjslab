@@ -1,3 +1,4 @@
+import { MultiArrayStorage } from './MultiArrayStorage';
 import { Complex } from './Complex';
 import { createInProcessMathJSLabRuntime } from './InProcessRuntime';
 import { MultiArray } from './MultiArray';
@@ -131,10 +132,10 @@ describe('polyfit finite full-rank vector subset', () => {
         const y = MultiArray.toColumnVector([Complex.one(), Complex.create(3)]);
         const result = PolynomialFitting.polyfit(x, y, Complex.one()) as MultiArray;
         expect(result.dimension).toEqual([1, 2]);
-        expect(Complex.realToNumber(result.array[0][0] as import('./Complex').ComplexType)).toBeCloseTo(2, 12);
-        expect(Complex.realToNumber(y.array[1][0] as import('./Complex').ComplexType)).toBe(3);
-        expect(result.array[0][1]).not.toBe(y.array[0][0]);
-        expect(Complex.realToNumber(x.array[0][0] as import('./Complex').ComplexType)).toBe(0);
+        expect(Complex.realToNumber(result.array[MultiArrayStorage.rowColumnIndex(result.dimension, 0, 0)] as import('./Complex').ComplexType)).toBeCloseTo(2, 12);
+        expect(Complex.realToNumber(y.array[MultiArrayStorage.rowColumnIndex(y.dimension, 1, 0)] as import('./Complex').ComplexType)).toBe(3);
+        expect(result.array[MultiArrayStorage.rowColumnIndex(result.dimension, 0, 1)]).not.toBe(y.array[MultiArrayStorage.rowColumnIndex(y.dimension, 0, 0)]);
+        expect(Complex.realToNumber(x.array[MultiArrayStorage.rowColumnIndex(x.dimension, 0, 0)] as import('./Complex').ComplexType)).toBe(0);
     });
 
     test('retains inputs once in order across waits', async () => {

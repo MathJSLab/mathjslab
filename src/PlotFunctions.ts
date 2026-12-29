@@ -7,6 +7,7 @@ import { Complex, toNumber, type ComplexType } from './Complex';
 import { LinearAlgebra } from './LinearAlgebra';
 import { Scope } from './Scope';
 import { CallFrame } from './CallFrame';
+import { MultiArrayStorage } from './MultiArrayStorage';
 
 /** Serializable host-neutral plot preparation. Renderer adapters own materialization. */
 export type PlotTrace = Record<string, unknown>;
@@ -176,7 +177,7 @@ export const createPlotFunctionTable = (interpreter: PlotInterpreter, output?: (
         if (!isMultiArrayValue(value)) {
             throw new Error(`${argumentName}: expected numeric array`);
         }
-        return value.array.map((row) => row.map((entry) => realNumber(entry, argumentName)));
+        return MultiArrayStorage.mapRows(value, (row) => MultiArrayStorage.mapVector(row, (entry) => realNumber(entry, argumentName)));
     };
 
     const complexVector = (value: ElementType, argumentName: string): ComplexPoint[] => {
@@ -214,10 +215,10 @@ export const createPlotFunctionTable = (interpreter: PlotInterpreter, output?: (
 
     const vectorElements = (value: MultiArray): ElementType[] => {
         if (value.dimension[0] === 1) {
-            return [...value.array[0]!];
+            return Array.from(MultiArrayStorage.values(MultiArrayStorage.row(value, 0)));
         }
         if (value.dimension[1] === 1) {
-            return value.array.map((row) => row[0]!);
+            return MultiArrayStorage.mapRows(value, (row) => row.data[row.offset + 0 * row.increment]!);
         }
         throw new Error('expected vector');
     };
@@ -671,11 +672,11 @@ export const createPlotFunctionTable = (interpreter: PlotInterpreter, output?: (
                 plotData.MinY = 0;
                 plotData.X = [];
                 plotData.data = [];
-                const imagRow = IMAG.array[0]!;
-                const domainRow = DOM?.array[0];
+                const imagRow = MultiArrayStorage.row(IMAG, 0)!;
+                const domainRow = DOM ? MultiArrayStorage.row(DOM, 0) : undefined;
                 for (let i = 0; i < (IMAG.dimension[1] ?? 0); i++) {
                     if (DOM) {
-                        const domainValue = domainRow?.[i];
+                        const domainValue = domainRow ? domainRow.data[domainRow.offset + i * domainRow.increment] : undefined;
                         if (isComplexValue(domainValue)) {
                             plotData.X[i] = toNumber(domainValue.re);
                         } else if (isStringPlotValue(domainValue)) {
@@ -684,7 +685,7 @@ export const createPlotFunctionTable = (interpreter: PlotInterpreter, output?: (
                     } else {
                         plotData.X[i] = i;
                     }
-                    const value = imagRow[i];
+                    const value = imagRow.data[imagRow.offset + i * imagRow.increment];
                     if (isComplexValue(value) && isFinite(toNumber(value.re)) && isFinite(toNumber(value.im)) && Complex.imagIsZero(value)) {
                         plotData.data[i] = toNumber(value.re);
                     } else {

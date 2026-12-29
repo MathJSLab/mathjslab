@@ -1,4 +1,6 @@
 /// <reference types="jest" />
+import { MultiArrayStorage } from '../../src/MultiArrayStorage';
+import { presentationRows } from '../helpers/ArrayStorage';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { Interpreter } from '../../src/Interpreter';
@@ -110,12 +112,12 @@ describe('Grouped mean/var/std compatibility', () => {
     });
     test('keeps grouped input storage and independent above-rank results', () => {
         const source = MultiArray.toRowVector([Complex.create(1, 1), Complex.create(NaN, 2), Complex.create(3, 3)]);
-        const originals = source.array[0].slice();
+        const originals = presentationRows(source)[0].slice();
         const dimensions = MultiArray.toRowVector([Complex.two(), Complex.one()]);
         expect(Complex.realToNumber(CoreFunctions.variance(source, Complex.zero(), dimensions, CharString.create('omitnan')) as ReturnType<typeof Complex.create>)).toBe(4);
-        expect(source.array[0]).toEqual(originals);
+        expect(presentationRows(source)[0]).toEqual(originals);
         expect(source.dimension).toEqual([1, 3]);
-        expect(dimensions.array[0].map((v) => Complex.realToNumber(v as ReturnType<typeof Complex.create>))).toEqual([2, 1]);
+        expect(presentationRows(dimensions)[0].map((v) => Complex.realToNumber(v as ReturnType<typeof Complex.create>))).toEqual([2, 1]);
         const high = MultiArray.toRowVector([Complex.create(4), Complex.create(5)]);
         for (const name of ['mean', 'var', 'std'] as const) {
             const result =
@@ -124,8 +126,8 @@ describe('Grouped mean/var/std compatibility', () => {
                     : CoreFunctions[name === 'var' ? 'variance' : 'std'](source, Complex.zero(), high, CharString.create('omitnan'));
             if (!MultiArray.isInstanceOf(result)) throw new Error('expected row');
             expect(result).not.toBe(source);
-            expect(result.array[0][0]).not.toBe(originals[0]);
-            expect(result.array[0][0]).not.toBe(result.array[0][2]);
+            expect(result.array[MultiArrayStorage.rowColumnIndex(result.dimension, 0, 0)]).not.toBe(originals[0]);
+            expect(result.array[MultiArrayStorage.rowColumnIndex(result.dimension, 0, 0)]).not.toBe(result.array[MultiArrayStorage.rowColumnIndex(result.dimension, 0, 2)]);
         }
     });
     test('evaluates suspended grouped controls once, suppresses output and recovers isolated sessions', async () => {

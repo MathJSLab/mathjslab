@@ -41,6 +41,7 @@ import { FunctionWorkspace } from './FunctionWorkspace';
 import { CircularReferenceError, EvalError, ReferenceError, SyntaxError, UndefinedReferenceError } from './InterpreterError';
 import { expressionValue, expressionValues, runtimeExpressionValue } from './ExpressionValue';
 import { RuntimeValue } from './RuntimeValue';
+import { MultiArrayStorage } from './MultiArrayStorage';
 
 type ValidationExecutionRequest = { readonly tree: StrictNodeExpr; readonly scope: Scope };
 
@@ -1495,7 +1496,9 @@ class Context {
             const result = new MultiArray(indexNode.dimension, undefined, false);
             for (let n = 0; n < MultiArray.linearLength(indexNode); n++) {
                 const [row, column] = MultiArray.linearIndexToMultiArrayRowColumn(indexNode.dimension[0], indexNode.dimension[1], n);
-                result.array[row][column] = evaluateIndex(indexNode.array[row][column]);
+                result.array[MultiArrayStorage.rowColumnIndex(result.dimension, row, column)] = evaluateIndex(
+                    indexNode.array[MultiArrayStorage.rowColumnIndex(indexNode.dimension, row, column)],
+                );
             }
             MultiArray.setType(result);
             return result;
@@ -2184,7 +2187,7 @@ class Context {
      * Read one class-instance element from an object array.
      */
     private classInstanceArrayElement(array: MultiArray, row: number, column: number, name: string): ClassInstance {
-        const instance = array.array[row][column];
+        const instance = array.array[MultiArrayStorage.rowColumnIndex(array.dimension, row, column)];
         if (!ClassInstance.isInstanceOf(instance)) {
             this.throwUndefinedReferenceError(name);
         }
@@ -2221,11 +2224,11 @@ class Context {
         const result = new MultiArray(expr.dimension);
         for (let n = 0; n < MultiArray.linearLength(expr); n++) {
             const [i, j] = MultiArray.linearIndexToMultiArrayRowColumn(expr.dimension[0], expr.dimension[1], n);
-            const boundMethod = expr.array[i][j];
+            const boundMethod = expr.array[MultiArrayStorage.rowColumnIndex(expr.dimension, i, j)];
             if (!ClassBoundMethod.isInstanceOf(boundMethod)) {
                 this.throwEvalError('internal error: bound method array contains a non-method value.');
             }
-            result.array[i][j] = yield* this.executeReducedClassMethodResult(boundMethod.instance, boundMethod.method, args, parent);
+            result.array[MultiArrayStorage.rowColumnIndex(result.dimension, i, j)] = yield* this.executeReducedClassMethodResult(boundMethod.instance, boundMethod.method, args, parent);
         }
         MultiArray.setType(result);
         if (this.allVoidArrayResults(result)) {
@@ -2287,7 +2290,7 @@ class Context {
             if (!this.canAccessClassMember(method.classDefinition, method.access)) {
                 this.throwEvalError(`method '${name}' has ${method.access} access for class ${instance.classDefinition.name}.`);
             }
-            result.array[i][j] = yield* this.executeReducedClassMethodResult(instance, method, args, parent);
+            result.array[MultiArrayStorage.rowColumnIndex(result.dimension, i, j)] = yield* this.executeReducedClassMethodResult(instance, method, args, parent);
         }
         MultiArray.setType(result);
         if (this.allVoidArrayResults(result)) {
@@ -2599,7 +2602,9 @@ class Context {
                 return this.sizeReturnList(evaluatedArgs[0]);
             }
             const result =
-                node.mapper && evaluatedArgs.length === 1 && MultiArray.isInstanceOf(evaluatedArgs[0]) ? MultiArray.rawMap(evaluatedArgs[0], node.func) : node.func(...evaluatedArgs);
+                node.mapper && evaluatedArgs.length === 1 && MultiArray.isInstanceOf(evaluatedArgs[0])
+                    ? MultiArray.rawMap(evaluatedArgs[0], node.func as Parameters<typeof MultiArray.rawMap>[1])
+                    : node.func(...evaluatedArgs);
             return expressionValue(result, `${alias} result`, 'Return value', (message) => this.throwEvalError(message));
         } finally {
             /* Always restore the caller frame, even when the built-in throws. */

@@ -1,4 +1,6 @@
 /// <reference types="jest" />
+import { MultiArrayStorage } from '../../src/MultiArrayStorage';
+import { presentationRows } from '../helpers/ArrayStorage';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { Interpreter } from '../../src/Interpreter';
@@ -126,16 +128,16 @@ describe('Vector-dimension sum/prod compatibility contracts', () => {
     test.each(['sum', 'prod'] as const)('does not mutate or alias %s inputs, dimensions, or empty identities', (name) => {
         const input = new MultiArray([2, 2, 2], () => Complex.create(2));
         const dimensions = MultiArray.toColumnVector([Complex.create(3), Complex.one()]);
-        const original = input.array.map((row) => row.slice());
+        const original = presentationRows(input).map((row) => row.slice());
         const result = CoreFunctions[name](input, dimensions, CharString.create('omitnan'));
         if (!MultiArray.isInstanceOf(result)) throw new Error('expected row result');
         expect(input.dimension).toEqual([2, 2, 2]);
         expect(MultiArray.linearize(dimensions).map((value) => Complex.realToNumber(value as ReturnType<typeof Complex.one>))).toEqual([3, 1]);
-        input.array.forEach((row, i) => row.forEach((value, j) => expect(value).toBe(original[i][j])));
+        presentationRows(input).forEach((row, i) => row.forEach((value, j) => expect(value).toBe(original[i][j])));
         expect(MultiArray.linearize(result).every((value) => !original.flat().includes(value))).toBe(true);
         const empty = CoreFunctions[name](new MultiArray([0, 2, 2]), MultiArray.toRowVector([Complex.one(), Complex.create(3)]));
         if (!MultiArray.isInstanceOf(empty)) throw new Error('expected identities');
-        expect(empty.array[0][0]).not.toBe(empty.array[0][1]);
+        expect(empty.array[MultiArrayStorage.rowColumnIndex(empty.dimension, 0, 0)]).not.toBe(empty.array[MultiArrayStorage.rowColumnIndex(empty.dimension, 0, 1)]);
     });
     test('retains suspended arguments, output suppression, recovery and session isolation', async () => {
         const delays: number[] = [];

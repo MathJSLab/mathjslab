@@ -115,7 +115,7 @@ class FunctionIntrospection {
         const result = new MultiArray([names.length, 1], null, true);
         result.array = names.map((name) => {
             const closure = hasFunctionFrame ? scope : undefined;
-            return [FunctionHandle.create(name, [], null, closure)];
+            return FunctionHandle.create(name, [], null, closure);
         });
         return result;
     }
@@ -173,13 +173,14 @@ class FunctionIntrospection {
             .reverse()
             .slice(skip);
         const result = new MultiArray([frames.length, 1]);
-        result.array = frames.map((frame) => [
-            new Structure({
-                file: new CharString(this.frameFile(frame)),
-                name: new CharString(this.frameName(frame)),
-                line: Complex.create(frame.callSite?.start?.line ?? 0),
-            }),
-        ]);
+        result.array = frames.map(
+            (frame) =>
+                new Structure({
+                    file: new CharString(this.frameFile(frame)),
+                    name: new CharString(this.frameName(frame)),
+                    line: Complex.create(frame.callSite?.start?.line ?? 0),
+                }),
+        );
         result.type = Structure.STRUCTURE;
         return result;
     }

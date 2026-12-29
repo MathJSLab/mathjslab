@@ -2,6 +2,7 @@ import { type BuiltInFunctionParameter, type BuiltInFunctionSignature, type Func
 import { Complex, type ComplexType } from './Complex';
 import { CharString } from './CharString';
 import { MultiArray, type ElementType } from './MultiArray';
+import { MultiArrayStorage } from './MultiArrayStorage';
 
 /** Polynomial coefficient and discrete convolution operations, without numeric downcasts. */
 export class PolynomialFunctions {
@@ -24,13 +25,13 @@ export class PolynomialFunctions {
         const p = MultiArray.linearize(PolynomialFunctions.numeric(coefficients, 'polyval', true)) as ComplexType[];
         const x = PolynomialFunctions.numeric(points, 'polyval');
         const result = new MultiArray(x.dimension);
-        result.array = x.array.map((row) =>
-            row.map((value) => {
+        result.array = MultiArrayStorage.mapRowOrder(x, (_value, _column, _row, _rowIndex) =>
+            ((value) => {
                 // Start with the leading coefficient: a constant stays constant even at Inf/NaN.
                 let evaluated = p.length ? Complex.copy(p[0]) : Complex.zero();
                 for (let k = 1; k < p.length; k++) evaluated = Complex.add(Complex.mul(evaluated, value as ComplexType), p[k]);
                 return evaluated;
-            }),
+            })(_value),
         );
         MultiArray.setType(result);
         return MultiArray.MultiArrayToScalar(result);
@@ -62,8 +63,8 @@ export class PolynomialFunctions {
             const index = start + k;
             let total = Complex.zero();
             for (let j = Math.max(0, index - bv.length + 1); j <= Math.min(av.length - 1, index); j++) total = Complex.add(total, Complex.mul(av[j], bv[index - j]));
-            if (row) result.array[0][k] = total;
-            else result.array[k][0] = total;
+            if (row) result.array[MultiArrayStorage.rowColumnIndex(result.dimension, 0, k)] = total;
+            else result.array[MultiArrayStorage.rowColumnIndex(result.dimension, k, 0)] = total;
         }
         MultiArray.setType(result);
         return MultiArray.MultiArrayToScalar(result);

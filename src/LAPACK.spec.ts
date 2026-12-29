@@ -1,4 +1,9 @@
 /// <reference types="jest" />
+import { type MatrixRef } from './ArrayReference';
+import { MatrixStorage } from './MatrixStorage';
+import { MultiArrayStorage } from './MultiArrayStorage';
+
+import { presentationRows } from '../test/helpers/ArrayStorage';
 import path from 'node:path';
 import { describe, it, expect } from '@jest/globals';
 import { Complex, ComplexType, toNumber } from './Complex';
@@ -124,9 +129,9 @@ const matrixSample: Record<string, string> = {
  * All checks are asserted against a tolerance.
  */
 function expectHermetianEigenDecomposition(
-    A: MultiArray | ComplexType[][],
-    V: MultiArray | ComplexType[][],
-    D: MultiArray | ComplexType[] | ComplexType[][],
+    A: MultiArray | MatrixRef<ComplexType>,
+    V: MultiArray | MatrixRef<ComplexType>,
+    D: MultiArray | ComplexType[] | MatrixRef<ComplexType>,
     options: TestOptions = {},
 ): void {
     options = LAPACKtest.setTestOptions(options);
@@ -185,14 +190,14 @@ function testHermitianEigenDecomposition(A: string, options: TestOptions = { Aid
  * @param A
  * @param options
  */
-function expectJacobiDiagonalization(A: MultiArray | ComplexType[][], options: TestOptions = {}) {
+function expectJacobiDiagonalization(A: MultiArray | MatrixRef<ComplexType>, options: TestOptions = {}) {
     options = LAPACKtest.setTestOptions(options);
     const { tol, maxIter, print, frobenius } = options;
     A = LAPACKtest.array_to_multiarray(A);
     if (print) {
         console.log('--- Jacobi real symmetric eigen solver test ---\n' + `maxIterations = ${maxIter}, tol = ${tol}`);
     }
-    const { D, V } = LAPACK.jacobi_real_symmetric_dense(A.array as ComplexType[][], maxIter, tol);
+    const { D, V } = LAPACK.jacobi_real_symmetric_dense(MultiArrayStorage.matrix(A) as MatrixRef<ComplexType>, maxIter, tol);
     let result = LAPACKtest.testOffDiagonal(D, options);
     expect(result.dim![0]).toBe(result.dim![1]);
     expect(result.maxErr).toBeLessThanOrEqual(tol!);
@@ -226,17 +231,17 @@ function expectComplexCloseTo(A: ComplexType, B: ComplexType, tol: number = EXPE
 /**
  * Compare two matrices numerically (real + imaginary parts)
  */
-function expectMatrixClose(A: MultiArray | ComplexType[][], B: MultiArray | ComplexType[][], tol = EXPECT_TOL) {
+function expectMatrixClose(A: MultiArray | MatrixRef<ComplexType> | ComplexType[][], B: MultiArray | MatrixRef<ComplexType> | ComplexType[][], tol = EXPECT_TOL) {
     A = LAPACKtest.array_to_multiarray(A);
     B = LAPACKtest.array_to_multiarray(B);
     expect(A.dimension[0]).toBe(B.dimension[0]);
     expect(A.dimension[1]).toBe(B.dimension[1]);
     for (let i = 0; i < A.dimension[0]; i++) {
         for (let j = 0; j < A.dimension[1]; j++) {
-            const ar = toNumber((A.array[i][j] as ComplexType).re);
-            const ai = toNumber((A.array[i][j] as ComplexType).im);
-            const br = toNumber((B.array[i][j] as ComplexType).re);
-            const bi = toNumber((B.array[i][j] as ComplexType).im);
+            const ar = toNumber((A.array[MultiArrayStorage.rowColumnIndex(A.dimension, i, j)] as ComplexType).re);
+            const ai = toNumber((A.array[MultiArrayStorage.rowColumnIndex(A.dimension, i, j)] as ComplexType).im);
+            const br = toNumber((B.array[MultiArrayStorage.rowColumnIndex(B.dimension, i, j)] as ComplexType).re);
+            const bi = toNumber((B.array[MultiArrayStorage.rowColumnIndex(B.dimension, i, j)] as ComplexType).im);
             expect(Math.abs(ar - br)).toBeLessThan(tol);
             expect(Math.abs(ai - bi)).toBeLessThan(tol);
         }
@@ -261,12 +266,15 @@ function solveUpperTriangular(R: MultiArray, B: MultiArray): MultiArray {
     const Y = MultiArray.copy(B) as MultiArray;
     for (let j = 0; j < nrhs; j++) {
         for (let i = n - 1; i >= 0; i--) {
-            let acc = Y.array[i][j] as ComplexType;
+            let acc = Y.array[MultiArrayStorage.rowColumnIndex(Y.dimension, i, j)] as ComplexType;
             for (let k = i + 1; k < n; k++) {
-                acc = Complex.sub(acc, Complex.mul(R.array[i][k] as ComplexType, Y.array[k][j] as ComplexType));
+                acc = Complex.sub(
+                    acc,
+                    Complex.mul(R.array[MultiArrayStorage.rowColumnIndex(R.dimension, i, k)] as ComplexType, Y.array[MultiArrayStorage.rowColumnIndex(Y.dimension, k, j)] as ComplexType),
+                );
             }
-            acc = Complex.rdiv(acc, R.array[i][i] as ComplexType);
-            Y.array[i][j] = acc;
+            acc = Complex.rdiv(acc, R.array[MultiArrayStorage.rowColumnIndex(R.dimension, i, i)] as ComplexType);
+            Y.array[MultiArrayStorage.rowColumnIndex(Y.dimension, i, j)] = acc;
         }
     }
     MultiArray.setType(Y);
@@ -281,7 +289,7 @@ function extractR(A: MultiArray): MultiArray {
     // Zero rows below k
     for (let i = k; i < m; i++) {
         for (let j = 0; j < n; j++) {
-            R.array[i][j] = Complex.zero();
+            R.array[MultiArrayStorage.rowColumnIndex(R.dimension, i, j)] = Complex.zero();
         }
     }
     LAPACK.triu_inplace(R);
@@ -410,8 +418,8 @@ describe(`${unitName} unit test (.${testExtension} test file).`, () => {
             const singularReturn = LinearAlgebra.pageinv(singular);
             const singularInverse = singularReturn.selector(singularReturn.handler(1), 0) as MultiArray;
             const singularReciprocalCondition = singularReturn.selector(singularReturn.handler(2), 1) as MultiArray;
-            expect(Complex.realToNumber(singularInverse.array[2][0] as ComplexType)).toBe(Infinity);
-            expect(Complex.realToNumber(singularReciprocalCondition.array[1][0] as ComplexType)).toBe(0);
+            expect(Complex.realToNumber(singularInverse.array[MultiArrayStorage.rowColumnIndex(singularInverse.dimension, 2, 0)] as ComplexType)).toBe(Infinity);
+            expect(Complex.realToNumber(singularReciprocalCondition.array[MultiArrayStorage.rowColumnIndex(singularReciprocalCondition.dimension, 1, 0)] as ComplexType)).toBe(0);
             expect(() => LinearAlgebra.pageinv(interpreter.Execute('ones(2, 3, 2)').list[0]).handler(1)).toThrow('pageinv: each page must be a square matrix');
         });
 
@@ -520,13 +528,13 @@ describe(`${unitName} unit test (.${testExtension} test file).`, () => {
                 interpreter.Execute('[V0,D0] = eig(A)');
                 const A = interpreter.Execute('A').list[0];
                 const D0 = interpreter.Execute('D0').list[0];
-                const { D } = LAPACK.jacobi_real_symmetric_dense(A, 300, EXPECT_TOL);
-                const diagJacobi = LAPACK.diag(D);
-                const diagEig = LAPACK.diag(D0);
-                const diagJacobiM = new MultiArray([diagJacobi.length, 1]);
-                diagJacobiM.array = diagJacobi;
-                const diagEigM = new MultiArray([diagEig.length, 1]);
-                diagEigM.array = diagEig;
+                const { D } = LAPACK.jacobi_real_symmetric_dense(MultiArrayStorage.matrix(A) as MatrixRef<ComplexType>, 300, EXPECT_TOL);
+                const diagJacobi = LAPACK.diag(D.slice().sort((a, b) => Complex.realToNumber(a) - Complex.realToNumber(b)));
+                const diagEig = D0 as MultiArray;
+                const diagJacobiM = new MultiArray(diagJacobi.dimension);
+                MultiArrayStorage.assignMatrix(diagJacobiM, diagJacobi);
+                const diagEigM = new MultiArray(diagEig.dimension);
+                MultiArrayStorage.assignMatrix(diagEigM, diagEig);
                 const diff = MathOperation.minus(diagJacobiM, diagEigM) as MultiArray;
                 const err = LAPACKtest.frobenius_norm(diff);
                 console.log(`|| λ_jacobi − λ_eig ||_F = ${err.toExponential(6)}`);
@@ -548,18 +556,18 @@ describe(`${unitName} unit test (.${testExtension} test file).`, () => {
                 const offdiag = [Complex.create(4, 1), Complex.create(5, -2)];
                 const T = LAPACK.tridiagonal_hermitian_to_dense(diag, offdiag);
                 // Diagonal
-                expect(Complex.toBoolean(Complex.eq(T[0][0], diag[0]))).toBe(true);
-                expect(Complex.toBoolean(Complex.eq(T[1][1], diag[1]))).toBe(true);
-                expect(Complex.toBoolean(Complex.eq(T[2][2], diag[2]))).toBe(true);
+                expect(Complex.toBoolean(Complex.eq(T.data[T.offset + 0 + 0 * T.leadingDimension], diag[0]))).toBe(true);
+                expect(Complex.toBoolean(Complex.eq(T.data[T.offset + 1 + 1 * T.leadingDimension], diag[1]))).toBe(true);
+                expect(Complex.toBoolean(Complex.eq(T.data[T.offset + 2 + 2 * T.leadingDimension], diag[2]))).toBe(true);
                 // Superdiagonal
-                expect(Complex.toBoolean(Complex.eq(T[0][1], offdiag[0]))).toBe(true);
-                expect(Complex.toBoolean(Complex.eq(T[1][2], offdiag[1]))).toBe(true);
+                expect(Complex.toBoolean(Complex.eq(T.data[T.offset + 0 + 1 * T.leadingDimension], offdiag[0]))).toBe(true);
+                expect(Complex.toBoolean(Complex.eq(T.data[T.offset + 1 + 2 * T.leadingDimension], offdiag[1]))).toBe(true);
                 // Subdiagonal (Hermitian conjugate)
-                expect(Complex.toBoolean(Complex.eq(T[1][0], Complex.conj(offdiag[0])))).toBe(true);
-                expect(Complex.toBoolean(Complex.eq(T[2][1], Complex.conj(offdiag[1])))).toBe(true);
+                expect(Complex.toBoolean(Complex.eq(T.data[T.offset + 1 + 0 * T.leadingDimension], Complex.conj(offdiag[0])))).toBe(true);
+                expect(Complex.toBoolean(Complex.eq(T.data[T.offset + 2 + 1 * T.leadingDimension], Complex.conj(offdiag[1])))).toBe(true);
                 // Zeros outside tridiagonal band
-                expect(Complex.toBoolean(Complex.eq(T[0][2], Complex.zero()))).toBe(true);
-                expect(Complex.toBoolean(Complex.eq(T[2][0], Complex.zero()))).toBe(true);
+                expect(Complex.toBoolean(Complex.eq(T.data[T.offset + 0 + 2 * T.leadingDimension], Complex.zero()))).toBe(true);
+                expect(Complex.toBoolean(Complex.eq(T.data[T.offset + 2 + 0 * T.leadingDimension], Complex.zero()))).toBe(true);
             });
 
             it('hetrd — reduces a hermitian matrix to tridiagonal form (structural test).', () => {
@@ -574,11 +582,11 @@ describe(`${unitName} unit test (.${testExtension} test file).`, () => {
                 // Rebuild dense tridiagonal matrix
                 const T = LAPACK.tridiagonal_hermitian_to_dense(diag, offdiag);
                 // Check tridiagonal structure explicitly
-                expect(Complex.toBoolean(Complex.eq(T[0][2], Complex.zero()))).toBe(true);
-                expect(Complex.toBoolean(Complex.eq(T[2][0], Complex.zero()))).toBe(true);
+                expect(Complex.toBoolean(Complex.eq(T.data[T.offset + 0 + 2 * T.leadingDimension], Complex.zero()))).toBe(true);
+                expect(Complex.toBoolean(Complex.eq(T.data[T.offset + 2 + 0 * T.leadingDimension], Complex.zero()))).toBe(true);
                 // Check Hermitian property
-                expect(Complex.toBoolean(Complex.eq(T[1][0], Complex.conj(T[0][1])))).toBe(true);
-                expect(Complex.toBoolean(Complex.eq(T[2][1], Complex.conj(T[1][2])))).toBe(true);
+                expect(Complex.toBoolean(Complex.eq(T.data[T.offset + 1 + 0 * T.leadingDimension], Complex.conj(T.data[T.offset + 0 + 1 * T.leadingDimension])))).toBe(true);
+                expect(Complex.toBoolean(Complex.eq(T.data[T.offset + 2 + 1 * T.leadingDimension], Complex.conj(T.data[T.offset + 1 + 2 * T.leadingDimension])))).toBe(true);
             });
 
             it('hetrd + ungtr — reconstruct the original Hermitian matrix. (A − Q·T·Qᴴ ≈ 0)', () => {
@@ -623,8 +631,8 @@ describe(`${unitName} unit test (.${testExtension} test file).`, () => {
                 interpreter.Execute(`T = ${matrixSample['complex_tridiagonal_3x3_01']}`);
                 const T0 = interpreter.Execute('T').list[0] as MultiArray;
                 /* Extract diagonal and off-diagonal */
-                const diag = LAPACK.from_diag(T0.array as ComplexType[][]);
-                const offdiag = LAPACK.from_diag(T0.array as ComplexType[][], 1);
+                const diag = LAPACK.from_diag(MultiArrayStorage.matrix(T0) as MatrixRef<ComplexType>);
+                const offdiag = LAPACK.from_diag(MultiArrayStorage.matrix(T0) as MatrixRef<ComplexType>, 1);
                 /* STEQR: T = V·D·Vᴴ */
                 const { D, V } = LAPACK.steqr_vectors(diag, offdiag);
                 /* Build D as a diagonal matrix */
@@ -690,21 +698,21 @@ describe(`${unitName} unit test (.${testExtension} test file).`, () => {
                 const n = A0.dimension[0];
                 const piv = new Array(n).fill(0);
                 /* Run unblocked LU (full panel) */
-                LAPACK.getf2(A1.array as ComplexType[][], 0, n, piv);
+                LAPACK.getf2(MultiArrayStorage.matrix(A1) as MatrixRef<ComplexType>, 0, n, piv);
                 /* Build L and U explicitly from A1 */
                 const L = new MultiArray([n, n], Complex.zero());
                 const U = new MultiArray([n, n], Complex.zero());
                 for (let i = 0; i < n; i++) {
                     for (let j = 0; j < n; j++) {
                         if (i > j) {
-                            L.array[i][j] = A1.array[i][j]; // multipliers
-                            U.array[i][j] = Complex.zero();
+                            L.array[MultiArrayStorage.rowColumnIndex(L.dimension, i, j)] = A1.array[MultiArrayStorage.rowColumnIndex(A1.dimension, i, j)]; // multipliers
+                            U.array[MultiArrayStorage.rowColumnIndex(U.dimension, i, j)] = Complex.zero();
                         } else if (i === j) {
-                            L.array[i][j] = Complex.one(); // unit diagonal
-                            U.array[i][j] = A1.array[i][j];
+                            L.array[MultiArrayStorage.rowColumnIndex(L.dimension, i, j)] = Complex.one(); // unit diagonal
+                            U.array[MultiArrayStorage.rowColumnIndex(U.dimension, i, j)] = A1.array[MultiArrayStorage.rowColumnIndex(A1.dimension, i, j)];
                         } else {
-                            L.array[i][j] = Complex.zero();
-                            U.array[i][j] = A1.array[i][j];
+                            L.array[MultiArrayStorage.rowColumnIndex(L.dimension, i, j)] = Complex.zero();
+                            U.array[MultiArrayStorage.rowColumnIndex(U.dimension, i, j)] = A1.array[MultiArrayStorage.rowColumnIndex(A1.dimension, i, j)];
                         }
                     }
                 }
@@ -713,9 +721,9 @@ describe(`${unitName} unit test (.${testExtension} test file).`, () => {
                 for (let i = 0; i < n; i++) {
                     const pi = piv[i];
                     if (pi !== i) {
-                        const tmp = PA.array[i];
-                        PA.array[i] = PA.array[pi];
-                        PA.array[pi] = tmp;
+                        const tmp = presentationRows(PA)[i];
+                        MultiArrayStorage.writeRow(PA, i, presentationRows(PA)[pi]);
+                        MultiArrayStorage.writeRow(PA, pi, tmp);
                     }
                 }
                 /* Check reconstruction: P·A = L·U */
@@ -733,7 +741,7 @@ describe(`${unitName} unit test (.${testExtension} test file).`, () => {
                 /* Working copy (will be overwritten by getrf) */
                 const A1 = MultiArray.copy(A0);
                 /* LU factorization */
-                const { LU, piv } = LAPACK.getrf(A1.array as ComplexType[][]);
+                const { LU, piv } = LAPACK.getrf(MultiArrayStorage.matrix(A1) as MatrixRef<ComplexType>);
                 const n = A0.dimension[0];
                 /* Build L and U explicitly from LU */
                 const L = new MultiArray([n, n], Complex.zero());
@@ -741,14 +749,14 @@ describe(`${unitName} unit test (.${testExtension} test file).`, () => {
                 for (let i = 0; i < n; i++) {
                     for (let j = 0; j < n; j++) {
                         if (i > j) {
-                            L.array[i][j] = LU[i][j];
-                            U.array[i][j] = Complex.zero();
+                            L.array[MultiArrayStorage.rowColumnIndex(L.dimension, i, j)] = LU.data[LU.offset + i + j * LU.leadingDimension];
+                            U.array[MultiArrayStorage.rowColumnIndex(U.dimension, i, j)] = Complex.zero();
                         } else if (i === j) {
-                            L.array[i][j] = Complex.one();
-                            U.array[i][j] = LU[i][j];
+                            L.array[MultiArrayStorage.rowColumnIndex(L.dimension, i, j)] = Complex.one();
+                            U.array[MultiArrayStorage.rowColumnIndex(U.dimension, i, j)] = LU.data[LU.offset + i + j * LU.leadingDimension];
                         } else {
-                            L.array[i][j] = Complex.zero();
-                            U.array[i][j] = LU[i][j];
+                            L.array[MultiArrayStorage.rowColumnIndex(L.dimension, i, j)] = Complex.zero();
+                            U.array[MultiArrayStorage.rowColumnIndex(U.dimension, i, j)] = LU.data[LU.offset + i + j * LU.leadingDimension];
                         }
                     }
                 }
@@ -757,9 +765,9 @@ describe(`${unitName} unit test (.${testExtension} test file).`, () => {
                 for (let k = 0; k < piv.length; k++) {
                     const pk = piv[k];
                     if (pk !== k) {
-                        const tmp = PA.array[k];
-                        PA.array[k] = PA.array[pk];
-                        PA.array[pk] = tmp;
+                        const tmp = presentationRows(PA)[k];
+                        MultiArrayStorage.writeRow(PA, k, presentationRows(PA)[pk]);
+                        MultiArrayStorage.writeRow(PA, pk, tmp);
                     }
                 }
                 /* Check reconstruction: P·A = L·U */
@@ -780,15 +788,24 @@ describe(`${unitName} unit test (.${testExtension} test file).`, () => {
                 const A = MultiArray.copy(A0);
                 const B = MultiArray.copy(B0);
                 /* LU factorization */
-                const { LU, piv, info } = LAPACK.getrf(A.array as ComplexType[][]);
+                const { LU, piv, info } = LAPACK.getrf(MultiArrayStorage.matrix(A) as MatrixRef<ComplexType>);
                 expect(info).toBe(0);
                 /* Solve system */
-                const X = LAPACK.getrs(LU, piv, B.array as ComplexType[][]);
+                const X = LAPACK.getrs(LU, piv, MultiArrayStorage.matrix(B) as MatrixRef<ComplexType>);
                 /* Residual: R = A0·X − B0 */
-                const AX = new MultiArray([A0.dimension[0], X[0].length]);
-                BLAS.gemm(Complex.one(), A0.array as ComplexType[][], A0.dimension[0], A0.dimension[1], X, X[0].length, Complex.zero(), AX.array as ComplexType[][]);
+                const AX = new MultiArray([A0.dimension[0], MatrixStorage.row(X, 0).length]);
+                BLAS.gemm(
+                    Complex.one(),
+                    MatrixStorage.submatrix(MultiArrayStorage.matrix(A0) as MatrixRef<ComplexType>, 0, 0, A0.dimension[0], A0.dimension[1]),
+                    MatrixStorage.submatrix(X, 0, 0, A0.dimension[1], MatrixStorage.row(X, 0).length),
+                    Complex.zero(),
+                    MatrixStorage.submatrix(MultiArrayStorage.matrix(AX) as MatrixRef<ComplexType>, 0, 0, A0.dimension[0], MatrixStorage.row(X, 0).length),
+                );
                 const R = new MultiArray([B.dimension[0], B.dimension[1]]);
-                R.array = BLAS.axpy(Complex.neg(Complex.one()), B0.array as ComplexType[][], AX.array as ComplexType[][]);
+                MultiArrayStorage.assignMatrix(
+                    R,
+                    BLAS.axpy(Complex.neg(Complex.one()), MultiArrayStorage.matrix(B0) as MatrixRef<ComplexType>, MultiArrayStorage.matrix(AX) as MatrixRef<ComplexType>),
+                );
                 const normR = LAPACK.lange('F', R);
                 const normB = LAPACK.lange('F', B0);
                 /* Relative residual */
@@ -807,10 +824,10 @@ describe(`${unitName} unit test (.${testExtension} test file).`, () => {
                 // /* Solve A X = B  (MATLAB-style backslash) */
                 // const X = MathOperation.mldivide(A, B) as MultiArray;
                 // ou, se preferir testar diretamente:
-                const { X } = LAPACK.gesv(A.array as ComplexType[][], B.array as ComplexType[][]);
+                const { X } = LAPACK.gesv(MultiArrayStorage.matrix(A) as MatrixRef<ComplexType>, MultiArrayStorage.matrix(B) as MatrixRef<ComplexType>);
                 /* Residual: R = A*X - B */
-                const Xmat = new MultiArray([X.length, X[0].length]);
-                Xmat.array = X;
+                const Xmat = new MultiArray([X.rows, MatrixStorage.row(X, 0).length]);
+                MultiArrayStorage.assignMatrix(Xmat, X);
                 const AX = MathOperation.mtimes(A, Xmat) as MultiArray;
                 const R = MathOperation.minus(AX, B) as MultiArray;
                 /* Frobenius norm of residual */
@@ -827,15 +844,18 @@ describe(`${unitName} unit test (.${testExtension} test file).`, () => {
                 interpreter.Execute(`B = ${matrixSample['complex_rhs_3x1_01']}`);
                 const B0 = interpreter.Execute('B').list[0] as MultiArray;
                 /* ---------- Solve using gesv ---------- */
-                const X_gesv = LAPACK.gesv(BLAS.copy(A0.array as ComplexType[][]) as ComplexType[][], BLAS.copy(B0.array as ComplexType[][]) as ComplexType[][]);
-                const Xmat_gesv = new MultiArray([X_gesv.X.length, X_gesv.X[0].length]);
-                Xmat_gesv.array = X_gesv.X;
+                const X_gesv = LAPACK.gesv(
+                    BLAS.copy(MultiArrayStorage.matrix(A0) as MatrixRef<ComplexType>) as MatrixRef<ComplexType>,
+                    BLAS.copy(MultiArrayStorage.matrix(B0) as MatrixRef<ComplexType>) as MatrixRef<ComplexType>,
+                );
+                const Xmat_gesv = new MultiArray([X_gesv.X.rows, MatrixStorage.row(X_gesv.X, 0).length]);
+                MultiArrayStorage.assignMatrix(Xmat_gesv, X_gesv.X);
                 /* ---------- Solve using getrf + getrs ---------- */
                 const A1 = MultiArray.copy(A0);
-                const { LU, piv } = LAPACK.getrf(A1.array as ComplexType[][]);
-                const X_getrs = LAPACK.getrs(LU, piv, BLAS.copy(B0.array as ComplexType[][]) as ComplexType[][]);
-                const Xmat_getrs = new MultiArray([X_getrs.length, X_getrs[0].length]);
-                Xmat_getrs.array = X_getrs;
+                const { LU, piv } = LAPACK.getrf(MultiArrayStorage.matrix(A1) as MatrixRef<ComplexType>);
+                const X_getrs = LAPACK.getrs(LU, piv, BLAS.copy(MultiArrayStorage.matrix(B0) as MatrixRef<ComplexType>) as MatrixRef<ComplexType>);
+                const Xmat_getrs = new MultiArray([X_getrs.rows, MatrixStorage.row(X_getrs, 0).length]);
+                MultiArrayStorage.assignMatrix(Xmat_getrs, X_getrs);
                 /* ---------- Compare solutions ---------- */
                 const diff = MathOperation.minus(Xmat_gesv, Xmat_getrs) as MultiArray;
                 const err = LAPACKtest.frobenius_norm(diff);
@@ -851,9 +871,12 @@ describe(`${unitName} unit test (.${testExtension} test file).`, () => {
                 interpreter.Execute(`B = ${matrixSample['complex_rhs_3x1_01']}`);
                 const B0 = interpreter.Execute('B').list[0] as MultiArray;
                 /* ---------- Solve using gesv ---------- */
-                const X_gesv = LAPACK.gesv(BLAS.copy(A0.array as ComplexType[][]) as ComplexType[][], BLAS.copy(B0.array as ComplexType[][]) as ComplexType[][]);
-                const Xmat_gesv = new MultiArray([X_gesv.X.length, X_gesv.X[0].length]);
-                Xmat_gesv.array = X_gesv.X;
+                const X_gesv = LAPACK.gesv(
+                    BLAS.copy(MultiArrayStorage.matrix(A0) as MatrixRef<ComplexType>) as MatrixRef<ComplexType>,
+                    BLAS.copy(MultiArrayStorage.matrix(B0) as MatrixRef<ComplexType>) as MatrixRef<ComplexType>,
+                );
+                const Xmat_gesv = new MultiArray([X_gesv.X.rows, MatrixStorage.row(X_gesv.X, 0).length]);
+                MultiArrayStorage.assignMatrix(Xmat_gesv, X_gesv.X);
                 /* ---------- Solve using explicit inverse (conceptual test) ---------- */
                 const Ainv = LinearAlgebra.inv(MultiArray.copy(A0));
                 const X_inv = MathOperation.mtimes(Ainv, B0) as MultiArray;
@@ -872,9 +895,12 @@ describe(`${unitName} unit test (.${testExtension} test file).`, () => {
                 const A0 = interpreter.Execute('A').list[0] as MultiArray;
                 const B0 = interpreter.Execute('B').list[0] as MultiArray;
                 /* ---------- Solve using gesv ---------- */
-                const X_gesv = LAPACK.gesv(BLAS.copy(A0.array as ComplexType[][]) as ComplexType[][], BLAS.copy(B0.array as ComplexType[][]) as ComplexType[][]);
-                const Xmat_gesv = new MultiArray([X_gesv.X.length, X_gesv.X[0].length]);
-                Xmat_gesv.array = X_gesv.X;
+                const X_gesv = LAPACK.gesv(
+                    BLAS.copy(MultiArrayStorage.matrix(A0) as MatrixRef<ComplexType>) as MatrixRef<ComplexType>,
+                    BLAS.copy(MultiArrayStorage.matrix(B0) as MatrixRef<ComplexType>) as MatrixRef<ComplexType>,
+                );
+                const Xmat_gesv = new MultiArray([X_gesv.X.rows, MatrixStorage.row(X_gesv.X, 0).length]);
+                MultiArrayStorage.assignMatrix(Xmat_gesv, X_gesv.X);
                 /* ---------- Solve using explicit inverse ---------- */
                 const Ainv = LinearAlgebra.inv(A0) as MultiArray;
                 const Xinv = MathOperation.mtimes(Ainv, B0) as MultiArray;
@@ -893,9 +919,12 @@ describe(`${unitName} unit test (.${testExtension} test file).`, () => {
                 const A0 = interpreter.Execute('A').list[0] as MultiArray;
                 const B0 = interpreter.Execute('B').list[0] as MultiArray;
                 /* ---------- Solve using gesv ---------- */
-                const X_gesv = LAPACK.gesv(BLAS.copy(A0.array as ComplexType[][]) as ComplexType[][], BLAS.copy(B0.array as ComplexType[][]) as ComplexType[][]);
-                const Xmat_gesv = new MultiArray([X_gesv.X.length, X_gesv.X[0].length]);
-                Xmat_gesv.array = X_gesv.X;
+                const X_gesv = LAPACK.gesv(
+                    BLAS.copy(MultiArrayStorage.matrix(A0) as MatrixRef<ComplexType>) as MatrixRef<ComplexType>,
+                    BLAS.copy(MultiArrayStorage.matrix(B0) as MatrixRef<ComplexType>) as MatrixRef<ComplexType>,
+                );
+                const Xmat_gesv = new MultiArray([X_gesv.X.rows, MatrixStorage.row(X_gesv.X, 0).length]);
+                MultiArrayStorage.assignMatrix(Xmat_gesv, X_gesv.X);
                 /* ---------- Residual test: || A*X − B ||_F ---------- */
                 const AX = MathOperation.mtimes(A0, Xmat_gesv) as MultiArray;
                 const R = MathOperation.minus(AX, B0) as MultiArray;
@@ -919,7 +948,7 @@ describe(`${unitName} unit test (.${testExtension} test file).`, () => {
 
                 const Aperm = new MultiArray(
                     A0.dimension,
-                    A0.array.map((row) => jpvt.map((j) => row[j])),
+                    presentationRows(A0).map((row) => jpvt.map((j) => row[j])),
                 );
 
                 const QR = MathOperation.mtimes(Q, R) as MultiArray;
@@ -943,7 +972,7 @@ describe(`${unitName} unit test (.${testExtension} test file).`, () => {
 
                 const Aperm = new MultiArray(
                     A0.dimension,
-                    A0.array.map((row) => jpvt.map((j) => row[j])),
+                    presentationRows(A0).map((row) => jpvt.map((j) => row[j])),
                 );
 
                 const QR = MathOperation.mtimes(Q, R) as MultiArray;
@@ -962,7 +991,7 @@ describe(`${unitName} unit test (.${testExtension} test file).`, () => {
 
                 for (let i = 1; i < R.dimension[0]; i++) {
                     for (let j = 0; j < i; j++) {
-                        expect(Complex.realToNumber(Complex.abs(R.array[i][j] as ComplexType))).toBeLessThan(EXPECT_TOL);
+                        expect(Complex.realToNumber(Complex.abs(R.array[MultiArrayStorage.rowColumnIndex(R.dimension, i, j)] as ComplexType))).toBeLessThan(EXPECT_TOL);
                     }
                 }
             });
@@ -993,7 +1022,7 @@ describe(`${unitName} unit test (.${testExtension} test file).`, () => {
                 const kMax = taus.length;
                 // Q = I
                 const Q = new MultiArray([n, n]);
-                Q.array = LAPACK.eye(n, n);
+                MultiArrayStorage.assignMatrix(Q, LAPACK.eye(n, n));
                 // ORDEM REVERSA — ESSENCIAL
                 for (let k = kMax - 1; k >= 0; k--) {
                     const tau = taus[k];
@@ -1002,7 +1031,7 @@ describe(`${unitName} unit test (.${testExtension} test file).`, () => {
                     const v: ComplexType[] = new Array(vlen);
                     v[0] = Complex.one();
                     for (let j = 1; j < vlen; j++) {
-                        v[j] = L.array[k][k + j] as ComplexType;
+                        v[j] = L.array[MultiArrayStorage.rowColumnIndex(L.dimension, k, k + j)] as ComplexType;
                         // v[j] = Complex.rdiv(L.array[k][k + j] as ComplexType, tau);
                     }
                     LAPACK.larf('R', Q, v, tau, 0, k);
@@ -1023,7 +1052,7 @@ describe(`${unitName} unit test (.${testExtension} test file).`, () => {
                 const kMax = taus.length;
                 // Q = I
                 const Q = new MultiArray([n, n]);
-                Q.array = LAPACK.eye(n, n);
+                MultiArrayStorage.assignMatrix(Q, LAPACK.eye(n, n));
                 // ORDEM REVERSA — ESSENCIAL
                 for (let k = kMax - 1; k >= 0; k--) {
                     const tau = taus[k];
@@ -1032,7 +1061,7 @@ describe(`${unitName} unit test (.${testExtension} test file).`, () => {
                     const v: ComplexType[] = new Array(vlen);
                     v[0] = Complex.one();
                     for (let j = 1; j < vlen; j++) {
-                        v[j] = L.array[k][k + j] as ComplexType;
+                        v[j] = L.array[MultiArrayStorage.rowColumnIndex(L.dimension, k, k + j)] as ComplexType;
                         // v[j] = Complex.rdiv(L.array[k][k + j] as ComplexType, tau);
                     }
                     LAPACK.larf('R', Q, v, tau, 0, k);
@@ -1159,7 +1188,7 @@ describe(`${unitName} unit test (.${testExtension} test file).`, () => {
 
                 // Q * Qᴴ ≈ I
                 const QQt = MathOperation.mtimes(Q, MathOperation.ctranspose(Q) as MultiArray) as MultiArray;
-                const I = new MultiArray([Q.dimension[0], Q.dimension[1]], LAPACK.eye(Q.dimension[0], Q.dimension[1]));
+                const I = MultiArray.copy(LAPACK.eye(Q.dimension[0], Q.dimension[1]));
                 const err = LAPACKtest.frobenius_norm(MathOperation.minus(QQt, I) as MultiArray);
 
                 expect(err).toBeLessThan(EXPECT_TOL);
@@ -1184,7 +1213,7 @@ describe(`${unitName} unit test (.${testExtension} test file).`, () => {
                 expectMatrixClose(LQ, A0, EXPECT_TOL);
 
                 const QQt = MathOperation.mtimes(Q, MathOperation.ctranspose(Q) as MultiArray) as MultiArray;
-                const I = new MultiArray([Q.dimension[0], Q.dimension[1]], LAPACK.eye(Q.dimension[0], Q.dimension[1]));
+                const I = MultiArray.copy(LAPACK.eye(Q.dimension[0], Q.dimension[1]));
                 const errUnitary = LAPACKtest.frobenius_norm(MathOperation.minus(QQt, I) as MultiArray);
 
                 expect(errUnitary).toBeLessThan(EXPECT_TOL);
@@ -1259,9 +1288,9 @@ describe(`${unitName} unit test (.${testExtension} test file).`, () => {
                 /* Build permutation matrix P from jpvt */
                 const n = A.dimension[1];
                 const P = new MultiArray([n, n]);
-                P.array = LAPACK.zeros(n, n);
+                MultiArrayStorage.assignMatrix(P, LAPACK.zeros(n, n));
                 for (let j = 0; j < n; j++) {
-                    P.array[jpvt[j]][j] = Complex.one();
+                    P.array[MultiArrayStorage.rowColumnIndex(P.dimension, jpvt[j], j)] = Complex.one();
                 }
                 MultiArray.setType(P);
                 /* Compute A * P */
@@ -1328,14 +1357,23 @@ describe(`${unitName} unit test (.${testExtension} test file).`, () => {
                 for (let j = 0; j < n; j++) {
                     const src = jpvt[j];
                     for (let i = 0; i < m; i++) {
-                        Aexpected.array[i][j] = Aref.array[i][src];
+                        Aexpected.array[MultiArrayStorage.rowColumnIndex(Aexpected.dimension, i, j)] = Aref.array[MultiArrayStorage.rowColumnIndex(Aref.dimension, i, src)];
                     }
                 }
                 MultiArray.setType(Aexpected);
                 /* Check equality */
                 for (let i = 0; i < m; i++) {
                     for (let j = 0; j < n; j++) {
-                        expect(Complex.realToNumber(Complex.abs(Complex.sub(A.array[i][j] as ComplexType, Aexpected.array[i][j] as ComplexType)))).toBeLessThan(EXPECT_TOL);
+                        expect(
+                            Complex.realToNumber(
+                                Complex.abs(
+                                    Complex.sub(
+                                        A.array[MultiArrayStorage.rowColumnIndex(A.dimension, i, j)] as ComplexType,
+                                        Aexpected.array[MultiArrayStorage.rowColumnIndex(Aexpected.dimension, i, j)] as ComplexType,
+                                    ),
+                                ),
+                            ),
+                        ).toBeLessThan(EXPECT_TOL);
                     }
                 }
             });
@@ -1355,14 +1393,14 @@ describe(`${unitName} unit test (.${testExtension} test file).`, () => {
                 const n = A.dimension[1];
                 const kMax = Math.min(m, n);
                 let Q = new MultiArray([m, m]);
-                Q.array = LAPACK.eye(m, m);
+                MultiArrayStorage.assignMatrix(Q, LAPACK.eye(m, m));
                 for (let k = kMax - 1; k >= 0; k--) {
                     const vlen = m - k;
                     const v: ComplexType[] = [Complex.one()];
                     const tau = taus[k];
                     if (!Complex.realIsZero(Complex.abs(tau))) {
                         for (let i = 1; i < vlen; i++) {
-                            v[i] = Complex.rdiv(Rraw.array[k + i][k] as ComplexType, tau);
+                            v[i] = Complex.rdiv(Rraw.array[MultiArrayStorage.rowColumnIndex(Rraw.dimension, k + i, k)] as ComplexType, tau);
                         }
                     } else {
                         for (let i = 1; i < vlen; i++) v[i] = Complex.zero();
@@ -1453,7 +1491,7 @@ describe(`${unitName} unit test (.${testExtension} test file).`, () => {
                 expect(info).toBe(0);
                 expect(solver).toBe('posv');
                 // Expected solution: [1/11; 7/11]
-                expectMatrixClose(X.array as ComplexType[][], [[Complex.create(1 / 11, 0)], [Complex.create(7 / 11, 0)]]);
+                expectMatrixClose(MultiArrayStorage.matrix(X) as MatrixRef<ComplexType>, [[Complex.create(1 / 11, 0)], [Complex.create(7 / 11, 0)]]);
             });
 
             it('mldivide — Hermitian indefinite matrix uses sysv', () => {
@@ -1466,7 +1504,7 @@ describe(`${unitName} unit test (.${testExtension} test file).`, () => {
                 expect(info).toBe(0);
                 expect(solver).toBe('sysv');
                 // Expected solution: [2; 1]
-                expectMatrixClose(X.array as ComplexType[][], [[Complex.create(2, 0)], [Complex.create(1, 0)]]);
+                expectMatrixClose(MultiArrayStorage.matrix(X) as MatrixRef<ComplexType>, [[Complex.create(2, 0)], [Complex.create(1, 0)]]);
             });
 
             it('mldivide — general matrix uses gesv', () => {
@@ -1479,7 +1517,7 @@ describe(`${unitName} unit test (.${testExtension} test file).`, () => {
                 expect(info).toBe(0);
                 expect(solver).toBe('gesv');
                 // Expected solution: [1; 2]
-                expectMatrixClose(X.array as ComplexType[][], [[Complex.create(1, 0)], [Complex.create(2, 0)]]);
+                expectMatrixClose(MultiArrayStorage.matrix(X) as MatrixRef<ComplexType>, [[Complex.create(1, 0)], [Complex.create(2, 0)]]);
             });
 
             it('mldivide — complex Hermitian positive definite matrix uses posv', () => {
@@ -1675,12 +1713,15 @@ describe(`${unitName} unit test (.${testExtension} test file).`, () => {
             // Helper to build Householder matrix
             const buildH = (v: ComplexType[], tau: ComplexType) => {
                 const n = v.length;
-                const I = new MultiArray([n, n], LAPACK.eye(n, n));
+                const I = MultiArray.copy(LAPACK.eye(n, n));
                 const H = MultiArray.copy(I);
                 for (let i = 0; i < n; i++) {
                     for (let j = 0; j < n; j++) {
                         const vvH = Complex.mul(v[i], Complex.conj(v[j]));
-                        H.array[i][j] = Complex.sub(H.array[i][j] as ComplexType, Complex.mul(tau, vvH));
+                        H.array[MultiArrayStorage.rowColumnIndex(H.dimension, i, j)] = Complex.sub(
+                            H.array[MultiArrayStorage.rowColumnIndex(H.dimension, i, j)] as ComplexType,
+                            Complex.mul(tau, vvH),
+                        );
                     }
                 }
                 return H;
@@ -1693,7 +1734,7 @@ describe(`${unitName} unit test (.${testExtension} test file).`, () => {
                     expect(Complex.realIsZero(tau)).toBe(true);
                     expect(v.length).toEqual(1);
                     expect(Complex.toBoolean(Complex.eq(v[0], Complex.one()))).toBe(true);
-                    expectComplexCloseTo(alpha, X.array[2][2] as ComplexType);
+                    expectComplexCloseTo(alpha, X.array[MultiArrayStorage.rowColumnIndex(X.dimension, 2, 2)] as ComplexType);
                 });
 
                 it("larfg('R') — sigma = 0 yields tau = 0 (implicit identity reflector) (real)", () => {
@@ -1702,7 +1743,7 @@ describe(`${unitName} unit test (.${testExtension} test file).`, () => {
                     expect(Complex.realIsZero(tau)).toBe(true);
                     expect(v.length).toEqual(1);
                     expect(Complex.toBoolean(Complex.eq(v[0], Complex.one()))).toBe(true);
-                    expectComplexCloseTo(alpha, X.array[2][2] as ComplexType);
+                    expectComplexCloseTo(alpha, X.array[MultiArrayStorage.rowColumnIndex(X.dimension, 2, 2)] as ComplexType);
                 });
 
                 it("larfg('L') — sigma = 0 yields tau = 0 (implicit identity reflector) (complex)", () => {
@@ -1712,7 +1753,7 @@ describe(`${unitName} unit test (.${testExtension} test file).`, () => {
                     expect(v.length).toEqual(3);
                     expect(Complex.toBoolean(Complex.eq(v[0], Complex.one()))).toBe(true);
                     // alpha should be original x0
-                    expectComplexCloseTo(alpha, X.array[0][0] as ComplexType);
+                    expectComplexCloseTo(alpha, X.array[MultiArrayStorage.rowColumnIndex(X.dimension, 0, 0)] as ComplexType);
                 });
 
                 it("larfg('R') — sigma = 0 yields tau = 0 (implicit identity reflector) (complex)", () => {
@@ -1722,7 +1763,7 @@ describe(`${unitName} unit test (.${testExtension} test file).`, () => {
                     expect(v.length).toEqual(3);
                     expect(Complex.toBoolean(Complex.eq(v[0], Complex.one()))).toBe(true);
                     // alpha should be original x0
-                    expectComplexCloseTo(alpha, X.array[0][0] as ComplexType);
+                    expectComplexCloseTo(alpha, X.array[MultiArrayStorage.rowColumnIndex(X.dimension, 0, 0)] as ComplexType);
                 });
 
                 it("larfg('L') — v[0] must be 1", () => {
@@ -1768,7 +1809,7 @@ describe(`${unitName} unit test (.${testExtension} test file).`, () => {
                     // w = x - alpha*e1
                     const w: ComplexType[] = [];
                     for (let i = 0; i < m; i++) {
-                        const xi = X.array[i][0] as ComplexType;
+                        const xi = X.array[MultiArrayStorage.rowColumnIndex(X.dimension, i, 0)] as ComplexType;
                         w[i] = i === 0 ? Complex.sub(xi, alpha) : xi;
                     }
                     // Check v[i] / w[i] is constant for all i>0
@@ -1786,7 +1827,7 @@ describe(`${unitName} unit test (.${testExtension} test file).`, () => {
                     // w = x - alpha*e1
                     const w: ComplexType[] = [];
                     for (let j = 0; j < n; j++) {
-                        const xj = X.array[0][j] as ComplexType;
+                        const xj = X.array[MultiArrayStorage.rowColumnIndex(X.dimension, 0, j)] as ComplexType;
                         w[j] = j === 0 ? Complex.sub(xj, alpha) : xj;
                     }
                     // Check v[j] / w[j] is constant for all j>0
@@ -1805,21 +1846,24 @@ describe(`${unitName} unit test (.${testExtension} test file).`, () => {
                     const vCol = MultiArray.toColumnVector(v);
                     const vH = LinearAlgebra.ctranspose(vCol);
                     // Build H = I - tau * v * vᴴ   (LEFT reflector)
-                    const I = new MultiArray([m, m], LAPACK.eye(m, m));
+                    const I = MultiArray.copy(LAPACK.eye(m, m));
                     const H = MultiArray.copy(I);
                     const vvH = MathOperation.mtimes(vCol, vH) as MultiArray;
                     for (let i = 0; i < m; i++) {
                         for (let j = 0; j < m; j++) {
-                            H.array[i][j] = Complex.sub(H.array[i][j] as ComplexType, Complex.mul(tau, vvH.array[i][j] as ComplexType));
+                            H.array[MultiArrayStorage.rowColumnIndex(H.dimension, i, j)] = Complex.sub(
+                                H.array[MultiArrayStorage.rowColumnIndex(H.dimension, i, j)] as ComplexType,
+                                Complex.mul(tau, vvH.array[MultiArrayStorage.rowColumnIndex(vvH.dimension, i, j)] as ComplexType),
+                            );
                         }
                     }
                     // y = H * x
                     const y = MathOperation.mtimes(H, X) as MultiArray;
                     // y[0] ≈ alpha
-                    expectComplexCloseTo(y.array[0][0] as ComplexType, alpha);
+                    expectComplexCloseTo(y.array[MultiArrayStorage.rowColumnIndex(y.dimension, 0, 0)] as ComplexType, alpha);
                     // y[i] ≈ 0 for i > 0
                     for (let i = 1; i < m; i++) {
-                        expect(Complex.realToNumber(Complex.abs(y.array[i][0] as ComplexType))).toBeLessThan(EXPECT_TOL);
+                        expect(Complex.realToNumber(Complex.abs(y.array[MultiArrayStorage.rowColumnIndex(y.dimension, i, 0)] as ComplexType))).toBeLessThan(EXPECT_TOL);
                     }
                 });
 
@@ -1831,21 +1875,24 @@ describe(`${unitName} unit test (.${testExtension} test file).`, () => {
                     const vRow = MultiArray.toRowVector(v);
                     const vH = LinearAlgebra.ctranspose(vRow);
                     // Build H = I - tau * vᴴ * v   (RIGHT reflector)
-                    const I = new MultiArray([n, n], LAPACK.eye(n, n));
+                    const I = MultiArray.copy(LAPACK.eye(n, n));
                     const H = MultiArray.copy(I);
                     const vv = MathOperation.mtimes(vH, vRow) as MultiArray;
                     for (let i = 0; i < n; i++) {
                         for (let j = 0; j < n; j++) {
-                            H.array[i][j] = Complex.sub(H.array[i][j] as ComplexType, Complex.mul(tau, vv.array[i][j] as ComplexType));
+                            H.array[MultiArrayStorage.rowColumnIndex(H.dimension, i, j)] = Complex.sub(
+                                H.array[MultiArrayStorage.rowColumnIndex(H.dimension, i, j)] as ComplexType,
+                                Complex.mul(tau, vv.array[MultiArrayStorage.rowColumnIndex(vv.dimension, i, j)] as ComplexType),
+                            );
                         }
                     }
                     // y = x * H
                     const y = MathOperation.mtimes(X, H) as MultiArray;
                     // y[0] ≈ alpha
-                    expectComplexCloseTo(y.array[0][0] as ComplexType, alpha);
+                    expectComplexCloseTo(y.array[MultiArrayStorage.rowColumnIndex(y.dimension, 0, 0)] as ComplexType, alpha);
                     // y[j] ≈ 0 for j > 0
                     for (let j = 1; j < n; j++) {
-                        expect(Complex.realToNumber(Complex.abs(y.array[0][j] as ComplexType))).toBeLessThan(EXPECT_TOL);
+                        expect(Complex.realToNumber(Complex.abs(y.array[MultiArrayStorage.rowColumnIndex(y.dimension, 0, j)] as ComplexType))).toBeLessThan(EXPECT_TOL);
                     }
                 });
 
@@ -1854,12 +1901,15 @@ describe(`${unitName} unit test (.${testExtension} test file).`, () => {
                     const m = 3;
                     const { v, tau } = LAPACK.larfg('L', X, m, 0);
                     // Build H = I - tau * v * vᴴ
-                    const I = new MultiArray([m, m], LAPACK.eye(m, m));
+                    const I = MultiArray.copy(LAPACK.eye(m, m));
                     const H = MultiArray.copy(I);
                     for (let i = 0; i < m; i++) {
                         for (let j = 0; j < m; j++) {
                             const vvH = Complex.mul(v[i], Complex.conj(v[j]));
-                            H.array[i][j] = Complex.sub(H.array[i][j] as ComplexType, Complex.mul(tau, vvH));
+                            H.array[MultiArrayStorage.rowColumnIndex(H.dimension, i, j)] = Complex.sub(
+                                H.array[MultiArrayStorage.rowColumnIndex(H.dimension, i, j)] as ComplexType,
+                                Complex.mul(tau, vvH),
+                            );
                         }
                     }
                     const HhH = MathOperation.mtimes(LinearAlgebra.ctranspose(H), H) as MultiArray;
@@ -1871,12 +1921,15 @@ describe(`${unitName} unit test (.${testExtension} test file).`, () => {
                     const n = 3;
                     const { v, tau } = LAPACK.larfg('R', X, n, 0);
                     // Build H = I - tau * v * vᴴ
-                    const I = new MultiArray([n, n], LAPACK.eye(n, n));
+                    const I = MultiArray.copy(LAPACK.eye(n, n));
                     const H = MultiArray.copy(I);
                     for (let i = 0; i < n; i++) {
                         for (let j = 0; j < n; j++) {
                             const vvH = Complex.mul(v[i], Complex.conj(v[j]));
-                            H.array[i][j] = Complex.sub(H.array[i][j] as ComplexType, Complex.mul(tau, vvH));
+                            H.array[MultiArrayStorage.rowColumnIndex(H.dimension, i, j)] = Complex.sub(
+                                H.array[MultiArrayStorage.rowColumnIndex(H.dimension, i, j)] as ComplexType,
+                                Complex.mul(tau, vvH),
+                            );
                         }
                     }
                     const HhH = MathOperation.mtimes(LinearAlgebra.ctranspose(H), H) as MultiArray;
@@ -1894,9 +1947,9 @@ describe(`${unitName} unit test (.${testExtension} test file).`, () => {
                     const Hx = MathOperation.mtimes(H, X) as MultiArray;
                     // Expected result: [alpha, 0, 0]^T
                     const expected = new MultiArray([3, 1]);
-                    expected.array[0][0] = alpha;
-                    expected.array[1][0] = Complex.zero();
-                    expected.array[2][0] = Complex.zero();
+                    expected.array[MultiArrayStorage.rowColumnIndex(expected.dimension, 0, 0)] = alpha;
+                    expected.array[MultiArrayStorage.rowColumnIndex(expected.dimension, 1, 0)] = Complex.zero();
+                    expected.array[MultiArrayStorage.rowColumnIndex(expected.dimension, 2, 0)] = Complex.zero();
                     expectMatrixClose(Hx, expected, EXPECT_TOL);
                 });
 
@@ -1910,9 +1963,9 @@ describe(`${unitName} unit test (.${testExtension} test file).`, () => {
                     // Apply H * x
                     const Hx = MathOperation.mtimes(H, X) as MultiArray;
                     const expected = new MultiArray([3, 1]);
-                    expected.array[0][0] = alpha;
-                    expected.array[1][0] = Complex.zero();
-                    expected.array[2][0] = Complex.zero();
+                    expected.array[MultiArrayStorage.rowColumnIndex(expected.dimension, 0, 0)] = alpha;
+                    expected.array[MultiArrayStorage.rowColumnIndex(expected.dimension, 1, 0)] = Complex.zero();
+                    expected.array[MultiArrayStorage.rowColumnIndex(expected.dimension, 2, 0)] = Complex.zero();
                     expectMatrixClose(Hx, expected, EXPECT_TOL);
                 });
             });
@@ -1924,10 +1977,10 @@ describe(`${unitName} unit test (.${testExtension} test file).`, () => {
                     const { v, tau, alpha } = LAPACK.larfg('L', C, 3, 0);
                     LAPACK.larf('L', C, v, tau, 0, 0);
                     // x[0] ≈ alpha
-                    expectComplexCloseTo(C.array[0][0] as ComplexType, alpha);
+                    expectComplexCloseTo(C.array[MultiArrayStorage.rowColumnIndex(C.dimension, 0, 0)] as ComplexType, alpha);
                     // x[i] ≈ 0 for i > 0
                     for (let i = 1; i < 3; i++) {
-                        expect(Complex.realToNumber(Complex.abs(C.array[i][0] as ComplexType))).toBeLessThan(EXPECT_TOL);
+                        expect(Complex.realToNumber(Complex.abs(C.array[MultiArrayStorage.rowColumnIndex(C.dimension, i, 0)] as ComplexType))).toBeLessThan(EXPECT_TOL);
                     }
                 });
 
@@ -1936,7 +1989,7 @@ describe(`${unitName} unit test (.${testExtension} test file).`, () => {
                     const { v, tau } = LAPACK.larfg('R', X, 3, 0);
                     const H = buildH(v, tau);
                     const HhH = MathOperation.mtimes(LinearAlgebra.ctranspose(H), H) as MultiArray;
-                    const I = new MultiArray([3, 3], LAPACK.eye(3, 3));
+                    const I = MultiArray.copy(LAPACK.eye(3, 3));
                     expectMatrixClose(HhH, I, EXPECT_TOL);
                 });
 
@@ -1944,9 +1997,9 @@ describe(`${unitName} unit test (.${testExtension} test file).`, () => {
                     const A = interpreter.Execute('[1+2i, 3-1i; -2+i, 4]').list[0] as MultiArray;
                     const v = [Complex.one(), Complex.zero()];
                     const tau = Complex.zero();
-                    const before = A.array.map((row) => row.slice());
+                    const before = presentationRows(A).map((row) => row.slice());
                     LAPACK.larf('R', A, v, tau, 0, 0);
-                    expect(A.array).toEqual(before);
+                    expect(presentationRows(A)).toEqual(before);
                 });
 
                 it("larf('R') — preserves Frobenius norm (complex)", () => {
@@ -1976,7 +2029,7 @@ describe(`${unitName} unit test (.${testExtension} test file).`, () => {
                     for (let i = 0; i < 2; i++) {
                         let acc = Complex.zero();
                         for (let j = 0; j < 2; j++) {
-                            Complex.mulAndSumTo(acc, C0.array[i][j] as ComplexType, Complex.conj(v[j]));
+                            Complex.mulAndSumTo(acc, C0.array[MultiArrayStorage.rowColumnIndex(C0.dimension, i, j)] as ComplexType, Complex.conj(v[j]));
                         }
                         w[i] = Complex.mul(tau, acc);
                     }
@@ -1984,7 +2037,10 @@ describe(`${unitName} unit test (.${testExtension} test file).`, () => {
                     const C_ref = MultiArray.copy(C0);
                     for (let i = 0; i < 2; i++) {
                         for (let j = 0; j < 2; j++) {
-                            C_ref.array[i][j] = Complex.sub(C_ref.array[i][j] as ComplexType, Complex.mul(w[i], v[j]));
+                            C_ref.array[MultiArrayStorage.rowColumnIndex(C_ref.dimension, i, j)] = Complex.sub(
+                                C_ref.array[MultiArrayStorage.rowColumnIndex(C_ref.dimension, i, j)] as ComplexType,
+                                Complex.mul(w[i], v[j]),
+                            );
                         }
                     }
                     // Compare results

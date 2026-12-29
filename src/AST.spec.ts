@@ -1,4 +1,5 @@
 /// <reference types="jest" />
+import { MultiArrayStorage } from './MultiArrayStorage';
 import path from 'node:path';
 import { AST, type NodeExpr, type NodeIdentifier, type NodeInput, type RuntimeExpressionValue, type StrictNodeExpr } from './AST';
 import { CharString } from './CharString';
@@ -658,8 +659,8 @@ describe(`${unitName} unit test (.${testExtension} test file).`, () => {
             const matrix = AST.nodeFirstRow(row);
             const appended = AST.nodeAppendRow(matrix, AST.nodeListFirst(Complex.zero() as unknown as NodeInput));
             const empty = AST.nodeFirstRow();
-            const firstElement = matrix.array[0][0];
-            const appendedElement = appended.array[1][0];
+            const firstElement = matrix.array[MultiArrayStorage.rowColumnIndex(matrix.dimension, 0, 0)];
+            const appendedElement = appended.array[MultiArrayStorage.rowColumnIndex(appended.dimension, 1, 0)];
 
             expect(text).toBeInstanceOf(CharString);
             expect(text.str).toBe('abc');

@@ -1,4 +1,6 @@
 /// <reference types="jest" />
+import { MultiArrayStorage } from '../../src/MultiArrayStorage';
+import { presentationRows } from '../helpers/ArrayStorage';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { Interpreter } from '../../src/Interpreter';
@@ -143,16 +145,16 @@ describe('Scalar-axis variance and standard deviation NaN contracts', () => {
             if (!MultiArray.isInstanceOf(result)) throw new Error('expected row');
             expect(result.dimension).toEqual([1, 3]);
             expect(result).not.toBe(source);
-            expect(result.array[0][0]).not.toBe(first);
-            expect(result.array[0][0]).not.toBe(result.array[0][2]);
+            expect(result.array[MultiArrayStorage.rowColumnIndex(result.dimension, 0, 0)]).not.toBe(first);
+            expect(result.array[MultiArrayStorage.rowColumnIndex(result.dimension, 0, 0)]).not.toBe(result.array[MultiArrayStorage.rowColumnIndex(result.dimension, 0, 2)]);
             const empty = func(new MultiArray([0, 2]));
             if (!MultiArray.isInstanceOf(empty)) throw new Error('expected row');
-            expect(empty.array[0][0]).not.toBe(empty.array[0][1]);
+            expect(empty.array[MultiArrayStorage.rowColumnIndex(empty.dimension, 0, 0)]).not.toBe(empty.array[MultiArrayStorage.rowColumnIndex(empty.dimension, 0, 1)]);
             expect(() => func(source, Complex.two())).toThrow();
             expect(() => func(source, CharString.create('omitnan'), Complex.one())).toThrow();
         }
         expect(source.dimension).toEqual([1, 3]);
-        expect(source.array[0]).toEqual([first, missing, last]);
+        expect(presentationRows(source)[0]).toEqual([first, missing, last]);
         expect(Complex.imagToNumber(first)).toBe(1);
         expect(Complex.imagToNumber(missing)).toBe(2);
         expect(Complex.realIsNaN(missing)).toBe(true);

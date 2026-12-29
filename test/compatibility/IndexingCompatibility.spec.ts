@@ -2,6 +2,68 @@
 import { Interpreter } from '../../src/Interpreter';
 
 describe('MATLAB/Octave indexing compatibility fixtures.', () => {
+    describe('Observable multidimensional characterization', () => {
+        it.each([
+            { dimensions: '2,3,2', length: 12, subscript: '2,3,2', expected: '12\n' },
+            { dimensions: '2,2,2,2', length: 16, subscript: '1,1,1,2', expected: '9\n' },
+            { dimensions: '2,2,2,2', length: 16, subscript: '2,2,2,2', expected: '16\n' },
+            { dimensions: '2,2,2,1,2', length: 16, subscript: '1,1,1,1,2', expected: '9\n' },
+            { dimensions: '2,2,2,1,2', length: 16, subscript: '2,2,2,1,2', expected: '16\n' },
+        ])('selects A($subscript) from shape $dimensions', ({ dimensions, length, subscript, expected }) => {
+            const interpreter = Interpreter.Create();
+            interpreter.Execute(`A=reshape(1:${length},${dimensions});`);
+
+            expect(interpreter.Unparse(interpreter.Execute(`A(${subscript})`))).toBe(expected);
+        });
+
+        it('uses column-major linear selection and colon order across pages', () => {
+            const interpreter = Interpreter.Create();
+            interpreter.Execute('A=reshape(1:12,2,3,2);');
+
+            expect(interpreter.Unparse(interpreter.Execute('A([1,2,6,7,12]); A(:)'))).toBe('[1,2,6,7,12]\n[1;\n2;\n3;\n4;\n5;\n6;\n7;\n8;\n9;\n10;\n11;\n12]\n');
+        });
+
+        it.each([
+            { source: 'reshape(1:12,2,3,2)', expected: '[1,3,5;\n2,4,6] (:,:,1)\n[7,9,11;\n8,10,12] (:,:,2)\n\n' },
+            { source: 'reshape(1:8,2,2,1,1,2)', expected: '[1,3;\n2,4] (:,:,1,1,1)\n[5,7;\n6,8] (:,:,1,1,2)\n\n' },
+        ])('preserves textual rows and page labels for $source', ({ source, expected }) => {
+            const interpreter = Interpreter.Create();
+
+            expect(interpreter.Unparse(interpreter.Execute(source))).toBe(expected);
+        });
+
+        it('isolates language assignment from the direct reshape element-sharing behavior', () => {
+            const interpreter = Interpreter.Create();
+            interpreter.Execute('A=reshape(1:12,2,3,2); B=reshape(A,3,2,2); B(1)=99; B(2,2,2)=88;');
+
+            expect(interpreter.Unparse(interpreter.Execute('A([1,11]); B([1,11])'))).toBe('[1,11]\n[99,88]\n');
+        });
+
+        it('copies nested cell contents when assigning a multidimensional cell array', () => {
+            const interpreter = Interpreter.Create();
+            interpreter.Execute('C=reshape({[1,2],[3,4],[5,6],[7,8]},2,1,2); D=C; D{3}(1)=99;');
+
+            expect(interpreter.Unparse(interpreter.Execute('C{3}; D{3}'))).toBe('[5,6]\n[99,6]\n');
+        });
+    });
+
+    describe('Pre-existing indexing divergences, without compatibility corrections', () => {
+        // Preserve the observed errors here; correcting them is separate from changing storage.
+        it('rejects a folded column beyond the second axis of an N-D array', () => {
+            const interpreter = Interpreter.Create();
+            interpreter.Execute('A=reshape(1:12,2,3,2);');
+
+            expect(() => interpreter.Execute('A(:,4)')).toThrow('A(_,4,_): out of bound 3 (dimensions are 2x3x2).');
+        });
+
+        it('rejects an oversized logical mask even when its excess entry is false', () => {
+            const interpreter = Interpreter.Create();
+            interpreter.Execute('A=[1,2];');
+
+            expect(() => interpreter.Execute('A([true,false,false])')).toThrow('A(3): out of bound 2 (dimensions are 1x2)');
+        });
+    });
+
     it('Should preserve matrix values assigned into cell contents.', () => {
         const interpreter = Interpreter.Create();
 

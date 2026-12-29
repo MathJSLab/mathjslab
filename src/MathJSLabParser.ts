@@ -30,6 +30,7 @@ type int = number;
 import type {
     OperatorType,
     ExpressionBoundaryValue,
+    NodeArrayLiteral,
     NodeInput,
     NodeIdentifier,
     NodeEndRange,
@@ -71,12 +72,11 @@ import type {
 } from './AST';
 import type { ComplexType } from './Complex';
 import type { FunctionHandle } from './FunctionHandle';
-import type { MultiArray } from './MultiArray';
 import type { CharString, StringQuoteCharacter } from './CharString';
 import { AST } from './AST';
 
 type ParserConstantNode = ComplexType | CharString | NodeEndRange;
-type ParserPrimaryExpressionNode = NodeIdentifier | ParserConstantNode | FunctionHandle | NodeMetaClass | MultiArray<ExpressionBoundaryValue> | NodeOperation | NodeImport;
+type ParserPrimaryExpressionNode = NodeIdentifier | ParserConstantNode | FunctionHandle | NodeMetaClass | NodeArrayLiteral | NodeOperation | NodeImport;
 type ParserOperatorExpressionNode = ParserPrimaryExpressionNode | NodeOperation | NodeIndexExpr | NodeSuperclassConstructor | NodeIndirectRef;
 type ParserSimpleExpressionNode = ParserOperatorExpressionNode | NodeRange;
 type ParserExpressionNode = ParserSimpleExpressionNode | FunctionHandle | NodeOperation;
@@ -1372,7 +1372,7 @@ export default class MathJSLabParser extends Parser {
                         this.state = 305;
                         this.match(MathJSLabParser.RBRACKET);
 
-                        localctx.node = AST.emptyArray();
+                        localctx.node = AST.nodeArrayLiteral();
                     }
                     break;
                 case 2:
@@ -1426,7 +1426,7 @@ export default class MathJSLabParser extends Parser {
                             }
                         }
 
-                        localctx.node = AST.nodeFirstRow(localctx.matrix_row(localctx.i) ? localctx.matrix_row(localctx.i++).node : null);
+                        localctx.node = AST.nodeArrayLiteral(localctx.matrix_row(localctx.i) ? localctx.matrix_row(localctx.i++).node : null);
 
                         this.state = 331;
                         this._errHandler.sync(this);
@@ -1484,7 +1484,7 @@ export default class MathJSLabParser extends Parser {
                                         }
                                     }
 
-                                    localctx.node = AST.nodeAppendRow(localctx.node, localctx.matrix_row(localctx.i) ? localctx.matrix_row(localctx.i++).node : null);
+                                    localctx.node = AST.appendArrayLiteralRow(localctx.node, localctx.matrix_row(localctx.i) ? localctx.matrix_row(localctx.i++).node : null);
                                 }
                             }
                             this.state = 333;
@@ -1503,7 +1503,7 @@ export default class MathJSLabParser extends Parser {
                         this.state = 336;
                         this.match(MathJSLabParser.RCURLYBR);
 
-                        localctx.node = AST.emptyArray(true);
+                        localctx.node = AST.nodeArrayLiteral(null, true);
                     }
                     break;
                 case 4:
@@ -1557,7 +1557,7 @@ export default class MathJSLabParser extends Parser {
                             }
                         }
 
-                        localctx.node = AST.nodeFirstRow(localctx.matrix_row(localctx.i) ? localctx.matrix_row(localctx.i++).node : null, true);
+                        localctx.node = AST.nodeArrayLiteral(localctx.matrix_row(localctx.i) ? localctx.matrix_row(localctx.i++).node : null, true);
 
                         this.state = 362;
                         this._errHandler.sync(this);
@@ -1615,7 +1615,7 @@ export default class MathJSLabParser extends Parser {
                                         }
                                     }
 
-                                    localctx.node = AST.nodeAppendRow(localctx.node, localctx.matrix_row(localctx.i) ? localctx.matrix_row(localctx.i++).node : null);
+                                    localctx.node = AST.appendArrayLiteralRow(localctx.node, localctx.matrix_row(localctx.i) ? localctx.matrix_row(localctx.i++).node : null);
                                 }
                             }
                             this.state = 364;
@@ -7600,7 +7600,7 @@ export class ConstantContext extends ParserRuleContext {
 }
 
 export class MatrixContext extends ParserRuleContext {
-    public node: MultiArray<ExpressionBoundaryValue>;
+    public node: NodeArrayLiteral;
     public i: number = 0;
     constructor(parser?: MathJSLabParser, parent?: ParserRuleContext, invokingState?: number) {
         super(parent, invokingState);

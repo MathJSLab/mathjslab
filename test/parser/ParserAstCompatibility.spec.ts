@@ -3,6 +3,7 @@ import {
     AST,
     type BinaryOperation,
     type NodeArguments,
+    type NodeArrayLiteral,
     type NodeClassDef,
     type NodeClassSection,
     type NodeFor,
@@ -46,10 +47,7 @@ const indexNode = (node: unknown): NodeIndexExpr => expectNode(node, AST.isNodeI
 
 const indirectRefNode = (node: unknown): NodeIndirectRef => expectNode(node, AST.isNodeIndirectRef, 'dot reference');
 
-const matrixNode = (node: unknown): MultiArray => {
-    expect(MultiArray.isInstanceOf(node)).toBe(true);
-    return node as MultiArray;
-};
+const matrixNode = (node: unknown): NodeArrayLiteral => expectNode(node, AST.isNodeArrayLiteral, 'array literal');
 
 const numericValue = (node: unknown): number => {
     expect(Complex.isInstanceOf(node)).toBe(true);
@@ -97,8 +95,8 @@ describe('Parser AST compatibility fixtures.', () => {
         expect(identifierNode(target.obj).id).toBe('nested');
         expect(target.field[0]).toBe('inner');
         expect(identifierNode(target.field[1]).id).toBe('dyn');
-        expect(vectorIndex.dimension).toEqual([1, 2]);
-        expect(expectNode(vectorIndex.array[0][1], AST.isNodeBase, 'end-range').type).toBe('ENDRANGE');
+        expect(vectorIndex.rowEnds).toEqual([2]);
+        expect(expectNode(vectorIndex.elements[1], AST.isNodeBase, 'end-range').type).toBe('ENDRANGE');
     });
 
     it('Should preserve arithmetic expressions inside cell-indexing braces.', () => {
@@ -138,13 +136,13 @@ describe('Parser AST compatibility fixtures.', () => {
         const tree = parseList(['A = [1, 2;];', 'C = {A, [3, 4;', ']};'].join('\n'));
         const matrix = matrixNode(binaryOperationNode(tree.list[0]).right);
         const cell = matrixNode(binaryOperationNode(tree.list[1]).right);
-        const nestedMatrix = matrixNode(cell.array[0][1]);
+        const nestedMatrix = matrixNode(cell.elements[1]);
 
-        expect(matrix.dimension).toEqual([1, 2]);
+        expect(matrix.rowEnds).toEqual([2]);
         expect(matrix.isCell).toBe(false);
-        expect(cell.dimension).toEqual([1, 2]);
+        expect(cell.rowEnds).toEqual([2]);
         expect(cell.isCell).toBe(true);
-        expect(nestedMatrix.dimension).toEqual([1, 2]);
+        expect(nestedMatrix.rowEnds).toEqual([2]);
         expect(nestedMatrix.isCell).toBe(false);
     });
 
@@ -154,22 +152,23 @@ describe('Parser AST compatibility fixtures.', () => {
         const cell = matrixNode(binaryOperationNode(tree.list[1]).right);
         const empty = matrixNode(binaryOperationNode(tree.list[2]).right);
 
-        expect(matrix.dimension).toEqual([2, 1]);
-        expect(numericValue(matrix.array[0][0])).toBe(1);
-        expect(numericValue(matrix.array[1][0])).toBe(2);
-        expect(cell.dimension).toEqual([2, 1]);
+        expect(matrix.rowEnds).toEqual([1, 2]);
+        expect(numericValue(matrix.elements[0])).toBe(1);
+        expect(numericValue(matrix.elements[1])).toBe(2);
+        expect(cell.rowEnds).toEqual([1, 2]);
         expect(cell.isCell).toBe(true);
-        expect(identifierNode(cell.array[0][0]).id).toBe('A');
-        expect(numericValue(cell.array[1][0])).toBe(3);
-        expect(empty.dimension).toEqual([0, 0]);
+        expect(identifierNode(cell.elements[0]).id).toBe('A');
+        expect(numericValue(cell.elements[1])).toBe(3);
+        expect(empty.rowEnds).toEqual([]);
+        expect(empty.elements).toEqual([]);
     });
 
     it('Should expose assignment target lists with indexed, dynamic-field, and ignored targets.', () => {
         const assignment = binaryOperationNode(parseList('[A(1) S.(dyn) ~] = pair(10);').list[0]);
-        const targets = matrixNode(assignment.left);
-        const indexed = indexNode(targets.array[0][0]);
-        const dynamicField = indirectRefNode(targets.array[0][1]);
-        const ignored = expectNode(targets.array[0][2], AST.isNodeIgnoredTarget, 'ignored target');
+        const targets = expectNode(assignment.left, MultiArray.isInstanceOf, 'assignment targets');
+        const indexed = indexNode(targets.array[0]);
+        const dynamicField = indirectRefNode(targets.array[1]);
+        const ignored = expectNode(targets.array[2], AST.isNodeIgnoredTarget, 'ignored target');
 
         expect(assignment.type).toBe('=');
         expect(targets.dimension).toEqual([1, 3]);

@@ -1,11 +1,13 @@
-import { Complex, ComplexType, NumLikeType, toNumber } from './Complex';
-import { type ElementType, MultiArray } from './MultiArray';
-import { BLAS } from './BLAS';
+import { type MatrixRef } from './ArrayReference';
+import { MatrixStorage } from './MatrixStorage';
+import { Complex, ComplexType, toNumber } from './Complex';
+import { MultiArray } from './MultiArray';
 import { MathOperation } from './MathOperation';
 import { LinearAlgebra } from './LinearAlgebra';
 import { Interpreter } from './Interpreter';
 import { LAPACK, EXPECT_TOL } from './LAPACK';
 import { LAPACKunused } from './LAPACKunused';
+import { MultiArrayStorage } from './MultiArrayStorage';
 
 const MAX_ITERACTION = 1e3;
 const DEFAULT_EIG_TOL = EXPECT_TOL;
@@ -99,66 +101,67 @@ abstract class LAPACKtest {
 
     public static readonly randomComplex = (): ComplexType => Complex.create(LAPACKtest.rand(), LAPACKtest.rand());
 
-    public static readonly randomHermitian = (n: number, real = true): ComplexType[][] => {
-        const A: ComplexType[][] = Array.from({ length: n }, () => Array.from({ length: n }));
+    public static readonly randomHermitian = (n: number, real = true): MatrixRef<ComplexType> => {
+        const A: MatrixRef<ComplexType> = MatrixStorage.create<ComplexType>(n, n);
         for (let i = 0; i < n; i++) {
             // diagonal real
-            A[i][i] = LAPACKtest.randomReal();
+            A.data[A.offset + i + i * A.leadingDimension] = LAPACKtest.randomReal();
             for (let j = i + 1; j < n; j++) {
                 const z = real ? LAPACKtest.randomReal() : LAPACKtest.randomComplex();
-                A[i][j] = z;
-                A[j][i] = real ? z : Complex.conj(z);
+                A.data[A.offset + i + j * A.leadingDimension] = z;
+                A.data[A.offset + j + i * A.leadingDimension] = real ? z : Complex.conj(z);
             }
         }
         return A;
     };
 
-    public static readonly frobenius_norm = (M: MultiArray | ComplexType[][]): number => {
+    public static readonly frobenius_norm = (M: MultiArray | MatrixRef<ComplexType>): number => {
         M = LAPACKtest.array_to_multiarray(M);
         let sum = Complex.zero();
         const [m, n] = M.dimension;
         for (let i = 0; i < m; i++) {
             for (let j = 0; j < n; j++) {
-                const z = M.array[i][j] as ComplexType;
+                const z = M.array[MultiArrayStorage.rowColumnIndex(M.dimension, i, j)] as ComplexType;
                 Complex.mulAndSumTo(sum, z, Complex.conj(z));
             }
         }
         return Complex.realToNumber(Complex.sqrt(sum));
     };
 
-    public static readonly print_matrix = (M: MultiArray | ComplexType[][], Mid: string = 'M', interpreter = Interpreter.Create()): void => {
+    public static readonly print_matrix = (M: MultiArray | MatrixRef<ComplexType>, Mid: string = 'M', interpreter = Interpreter.Create()): void => {
         M = LAPACKtest.array_to_multiarray(M);
         console.log(`${Mid} = ${MultiArray.unparse(M, interpreter)}`);
     };
 
-    public static array_to_multiarray = (M: MultiArray | ComplexType[][]): MultiArray => {
+    public static array_to_multiarray = (M: MultiArray | MatrixRef<ComplexType> | ComplexType[][]): MultiArray => {
+        if (Array.isArray(M)) {
+            const result = new MultiArray([M.length, M[0]?.length ?? 0]);
+            MultiArrayStorage.assignRows(result, M);
+            return result;
+        }
         if (!(M instanceof MultiArray)) {
-            const Mmat = new MultiArray([M.length, M[0].length]);
-            Mmat.array = M;
+            const Mmat = new MultiArray([M.rows, MatrixStorage.requiredColumns(M)]);
+            MultiArrayStorage.assignMatrix(Mmat, M);
             M = Mmat;
         }
         return M;
     };
 
-    public static array_or_vector_to_diagonal_multiarray = (M: MultiArray | ComplexType[][] | ComplexType[]): MultiArray => {
+    public static array_or_vector_to_diagonal_multiarray = (M: MultiArray | MatrixRef<ComplexType> | ComplexType[]): MultiArray => {
         if (!(M instanceof MultiArray)) {
-            if (!Array.isArray(M) || M.length === 0) {
-                throw new Error('Invalid matrix/vector input');
-            }
-            if (Array.isArray(M[0])) {
-                const Mmat = new MultiArray([M.length, M[0].length]);
-                Mmat.array = M as ComplexType[][];
-                M = Mmat;
+            if ('data' in M) {
+                const matrix = new MultiArray([M.rows, M.columns]);
+                MultiArrayStorage.assignMatrix(matrix, M);
+                M = matrix;
             } else {
-                const Mmat = new MultiArray([M.length, M.length]);
-                Mmat.array = LAPACK.diag(M as ComplexType[]);
-                M = Mmat;
+                if (M.length === 0) throw new Error('Invalid matrix/vector input');
+                M = LAPACK.diag(M);
             }
         }
         return M;
     };
 
-    public static readonly testHermitian = (A: MultiArray | ComplexType[][], options: TestOptions = {}): TestResult => {
+    public static readonly testHermitian = (A: MultiArray | MatrixRef<ComplexType>, options: TestOptions = {}): TestResult => {
         A = LAPACKtest.array_to_multiarray(A);
         const { print, tol, Aid } = LAPACKtest.setTestOptions(options);
         const result = MathOperation.minus(A, MathOperation.ctranspose(A) as MultiArray) as MultiArray;
@@ -175,19 +178,19 @@ abstract class LAPACKtest {
      *
      *     || Vᴴ V − I ||_F
      */
-    public static readonly testUnitarity = (V: MultiArray | ComplexType[][], options: TestOptions = {}): TestResult => {
+    public static readonly testUnitarity = (V: MultiArray | MatrixRef<ComplexType>, options: TestOptions = {}): TestResult => {
         V = LAPACKtest.array_to_multiarray(V);
         const { print, frobenius, tol, Vid } = LAPACKtest.setTestOptions(options);
         const VH = MathOperation.ctranspose(V) as MultiArray;
         const VHV = MathOperation.mtimes(VH, V) as MultiArray;
         const n = V.dimension[1];
         const I = new MultiArray([n, n]);
-        I.array = LAPACK.eye([n, n]);
+        MultiArrayStorage.assignMatrix(I, LAPACK.eye([n, n]));
         const R = MathOperation.minus(VHV, I) as MultiArray;
         let maxErr: ComplexType | number = Complex.zero();
         for (let i = 0; i < n; i++) {
             for (let j = 0; j < n; j++) {
-                maxErr = Complex.max(maxErr, Complex.abs(R.array[i][j] as ComplexType));
+                maxErr = Complex.max(maxErr, Complex.abs(R.array[MultiArrayStorage.rowColumnIndex(R.dimension, i, j)] as ComplexType));
             }
         }
         maxErr = Complex.realToNumber(maxErr);
@@ -205,7 +208,7 @@ abstract class LAPACKtest {
         return frobenius ? { dim: V.dimension, norm, maxErr, expression } : { dim: V.dimension, maxErr, expression };
     };
 
-    public static readonly testOrthogonal = (V: MultiArray | ComplexType[][], options: TestOptions = {}): TestResult => {
+    public static readonly testOrthogonal = (V: MultiArray | MatrixRef<ComplexType>, options: TestOptions = {}): TestResult => {
         V = LAPACKtest.array_to_multiarray(V);
         const { tol, print, frobenius, Vid } = LAPACKtest.setTestOptions(options);
         const [m, n] = V.dimension;
@@ -216,11 +219,15 @@ abstract class LAPACKtest {
             for (let j = 0; j < n; j++) {
                 let s = Complex.zero();
                 for (let k = 0; k < n; k++) {
-                    Complex.mulAndSumTo(s, V.array[k][i] as ComplexType, V.array[k][j] as ComplexType);
+                    Complex.mulAndSumTo(
+                        s,
+                        V.array[MultiArrayStorage.rowColumnIndex(V.dimension, k, i)] as ComplexType,
+                        V.array[MultiArrayStorage.rowColumnIndex(V.dimension, k, j)] as ComplexType,
+                    );
                 }
                 const expected = i === j ? Complex.one() : Complex.zero();
                 const diff = Complex.sub(s, expected);
-                if (frobenius) R!.array[i][j] = diff;
+                if (frobenius) R!.array[MultiArrayStorage.rowColumnIndex(R!.dimension, i, j)] = diff;
                 maxErr = Complex.max(maxErr, Complex.abs(diff));
             }
         }
@@ -243,13 +250,13 @@ abstract class LAPACKtest {
      *
      *     max |Im(λᵢ)|
      */
-    public static readonly testRealEigenvalues = (D: MultiArray | ComplexType[][] | ComplexType[], options: TestOptions = {}): TestResult => {
+    public static readonly testRealEigenvalues = (D: MultiArray | MatrixRef<ComplexType> | ComplexType[], options: TestOptions = {}): TestResult => {
         D = LAPACKtest.array_or_vector_to_diagonal_multiarray(D);
         const { tol, print, Did } = LAPACKtest.setTestOptions(options);
         const n = D.dimension[0];
         let maxErr: ComplexType | number = Complex.zero();
         for (let i = 0; i < n; i++) {
-            maxErr = Complex.max(maxErr, Complex.abs(Complex.imag(D.array[i][i] as ComplexType)));
+            maxErr = Complex.max(maxErr, Complex.abs(Complex.imag(D.array[MultiArrayStorage.rowColumnIndex(D.dimension, i, i)] as ComplexType)));
         }
         maxErr = Complex.realToNumber(maxErr);
         if (print) {
@@ -263,7 +270,7 @@ abstract class LAPACKtest {
      *
      *     || A − diag(A) ||_F
      */
-    public static readonly testOffDiagonal = (D: MultiArray | ComplexType[][] | ComplexType[], options: TestOptions = {}): TestResult => {
+    public static readonly testOffDiagonal = (D: MultiArray | MatrixRef<ComplexType> | ComplexType[], options: TestOptions = {}): TestResult => {
         D = LAPACKtest.array_or_vector_to_diagonal_multiarray(D);
         const { tol, print, frobenius, Did } = LAPACKtest.setTestOptions(options);
         const n = D.dimension[0];
@@ -272,7 +279,7 @@ abstract class LAPACKtest {
         for (let i = 0; i < n; i++) {
             for (let j = 0; j < n; j++) {
                 if (i !== j) {
-                    const z = D.array[i][j] as ComplexType;
+                    const z = D.array[MultiArrayStorage.rowColumnIndex(D.dimension, i, j)] as ComplexType;
                     Complex.mulAndSumTo(sum, z, Complex.conj(z));
                     maxErr = Complex.max(maxErr, Complex.abs(z));
                 }
@@ -297,7 +304,7 @@ abstract class LAPACKtest {
      *
      *     || off-tridiagonal(A) ||_F
      */
-    public static readonly testTridiagonality = (D: MultiArray | ComplexType[][], options: TestOptions = {}): TestResult => {
+    public static readonly testTridiagonality = (D: MultiArray | MatrixRef<ComplexType>, options: TestOptions = {}): TestResult => {
         D = LAPACKtest.array_to_multiarray(D);
         const { tol, print, frobenius, Did } = LAPACKtest.setTestOptions(options);
         const n = D.dimension[0];
@@ -308,7 +315,7 @@ abstract class LAPACKtest {
         for (let i = 0; i < n; i++) {
             for (let j = 0; j < n; j++) {
                 if (Math.abs(i - j) > 1) {
-                    const z = D.array[i][j] as ComplexType;
+                    const z = D.array[MultiArrayStorage.rowColumnIndex(D.dimension, i, j)] as ComplexType;
                     Complex.mulAndSumTo(sum, z, Complex.conj(z));
                     maxErr = Complex.max(maxErr, Complex.abs(z));
                 }
@@ -341,9 +348,9 @@ abstract class LAPACKtest {
      * @param D Diagonal eigenvalue matrix
      */
     public static readonly testEigenResidual = (
-        A: MultiArray | ComplexType[][],
-        V: MultiArray | ComplexType[][],
-        D: MultiArray | ComplexType[][] | ComplexType[],
+        A: MultiArray | MatrixRef<ComplexType>,
+        V: MultiArray | MatrixRef<ComplexType>,
+        D: MultiArray | MatrixRef<ComplexType> | ComplexType[],
         options: TestOptions = {},
     ) => {
         A = LAPACKtest.array_to_multiarray(A);
@@ -360,7 +367,7 @@ abstract class LAPACKtest {
         const [m, n] = R.dimension;
         for (let i = 0; i < m; i++) {
             for (let j = 0; j < n; j++) {
-                maxErr = Complex.max(maxErr, Complex.abs(R.array[i][j] as ComplexType));
+                maxErr = Complex.max(maxErr, Complex.abs(R.array[MultiArrayStorage.rowColumnIndex(R.dimension, i, j)] as ComplexType));
             }
         }
         maxErr = Complex.realToNumber(maxErr);
@@ -388,9 +395,9 @@ abstract class LAPACKtest {
      * @returns Frobenius norm of the reconstruction error
      */
     public static readonly testHermitianTridiagonalReconstruction = (
-        A: MultiArray | ComplexType[][],
-        Q: MultiArray | ComplexType[][],
-        T: MultiArray | ComplexType[][],
+        A: MultiArray | MatrixRef<ComplexType>,
+        Q: MultiArray | MatrixRef<ComplexType>,
+        T: MultiArray | MatrixRef<ComplexType>,
         options: TestOptions = {},
     ): TestResult => {
         options = this.setTestOptions(options);
@@ -439,7 +446,7 @@ abstract class LAPACKtest {
         const { interpreter, D_orig, E_orig, n } = LAPACKtest.start_test_complex_tridiagonal();
         // --- 2. Constrói T original densa ---
         const T0 = new MultiArray([n, n]);
-        T0.array = LAPACK.tridiagonal_hermitian_to_dense(D_orig, E_orig);
+        MultiArrayStorage.assignMatrix(T0, LAPACK.tridiagonal_hermitian_to_dense(D_orig, E_orig));
         console.log('=== Matriz T0 ===');
         console.log(MultiArray.unparse(T0, interpreter));
         return { interpreter, D_orig, E_orig, n, T0 };
@@ -458,9 +465,9 @@ abstract class LAPACKtest {
         T: MultiArray;
     } => {
         const { interpreter, D_orig, E_orig, n, T0 } = LAPACKtest.start_test_complex_tridiagonal_hermitian();
-        const T = LAPACK.hermitian_to_real2n(T0.array as ComplexType[][]);
-        const T_real = new MultiArray([T.length, T.length]);
-        T_real.array = T;
+        const T = LAPACK.hermitian_to_real2n(MultiArrayStorage.matrix(T0) as MatrixRef<ComplexType>);
+        const T_real = new MultiArray([T.rows, T.rows]);
+        MultiArrayStorage.assignMatrix(T_real, T);
         console.log('=== Matriz T ===');
         console.log(MultiArray.unparse(T_real, interpreter));
         return { interpreter, D_orig, E_orig, n, T0, T: T_real };
@@ -472,7 +479,7 @@ abstract class LAPACKtest {
         const { D, Z } = LAPACKunused.numeric_jacobi_hermitian_via_real2n_final(T0, 1000, 1e-12);
         // --- Reconstrução T ≈ Z·D·Zᴴ ---
         const Dmat = new MultiArray([n, n]);
-        Dmat.array = LAPACK.diag(D);
+        MultiArrayStorage.assignMatrix(Dmat, LAPACK.diag(D));
         const Zh = LinearAlgebra.ctranspose(Z);
         const Trec = MathOperation.mtimes(MathOperation.mtimes(Z, Dmat), Zh) as MultiArray;
         console.log('=== T reconstruída via Z·D·Zᴴ ===');
@@ -485,7 +492,7 @@ abstract class LAPACKtest {
         let normF_squared = Complex.zero();
         for (let i = 0; i < n; i++) {
             for (let j = 0; j < n; j++) {
-                const val = diff.array[i][j] as ComplexType;
+                const val = diff.array[MultiArrayStorage.rowColumnIndex(diff.dimension, i, j)] as ComplexType;
                 normF_squared = Complex.add(normF_squared, Complex.abs2(val));
             }
         }
@@ -496,7 +503,7 @@ abstract class LAPACKtest {
         let sum = 0;
         for (let i = 0; i < n; i++) {
             for (let j = 0; j < n; j++) {
-                const val = ZZh.array[i][j] as ComplexType;
+                const val = ZZh.array[MultiArrayStorage.rowColumnIndex(ZZh.dimension, i, j)] as ComplexType;
                 sum += (i === j ? Complex.realToNumber(val) - 1 : Complex.realToNumber(val)) ** 2 + Complex.imagToNumber(val) ** 2;
             }
         }
@@ -507,12 +514,12 @@ abstract class LAPACKtest {
     public static test_jacobi_hermitian_real2n = (): void => {
         const { interpreter, n, T0 } = LAPACKtest.start_test_complex_tridiagonal_hermitian_to_real2n();
         // --- Jacobi via real 2n×2n ---
-        const { D, V } = LAPACKunused.jacobi_hermitian_real2n(T0.array as ComplexType[][], 1000, 1e-12);
+        const { D, V } = LAPACKunused.jacobi_hermitian_real2n(MultiArrayStorage.matrix(T0) as MatrixRef<ComplexType>, 1000, 1e-12);
         // --- Reconstrução ---
         const Dmat = new MultiArray([n, n]);
-        Dmat.array = LAPACK.diag(D);
-        const Vmat = new MultiArray([V.length, V.length]);
-        Vmat.array = V;
+        MultiArrayStorage.assignMatrix(Dmat, LAPACK.diag(D));
+        const Vmat = new MultiArray([V.rows, V.rows]);
+        MultiArrayStorage.assignMatrix(Vmat, V);
         const Vh = LinearAlgebra.ctranspose(Vmat);
         const Trec = MathOperation.mtimes(MathOperation.mtimes(Vmat, Dmat), Vh) as MultiArray;
         console.log('=== T reconstruída via V·D·Vᴴ ===');
@@ -525,7 +532,7 @@ abstract class LAPACKtest {
         let normF_squared = Complex.zero();
         for (let i = 0; i < n; i++) {
             for (let j = 0; j < n; j++) {
-                const val = diff.array[i][j] as ComplexType;
+                const val = diff.array[MultiArrayStorage.rowColumnIndex(diff.dimension, i, j)] as ComplexType;
                 normF_squared = Complex.add(normF_squared, Complex.abs2(val));
             }
         }
@@ -536,7 +543,7 @@ abstract class LAPACKtest {
         let sum = 0;
         for (let i = 0; i < n; i++) {
             for (let j = 0; j < n; j++) {
-                const val = VVh.array[i][j] as ComplexType;
+                const val = VVh.array[MultiArrayStorage.rowColumnIndex(VVh.dimension, i, j)] as ComplexType;
                 sum += (i === j ? Complex.realToNumber(val) - 1 : Complex.realToNumber(val)) ** 2 + Complex.imagToNumber(val) ** 2;
             }
         }
@@ -549,12 +556,12 @@ abstract class LAPACKtest {
         const { interpreter, D_orig, E_orig, T0 } = LAPACKtest.start_test_complex_tridiagonal_hermitian_to_real2n();
         // --- Jacobi via real 2n×2n ---
         const { D, V } = LAPACKunused.jacobi_hermitian_real2n_direct(D_orig, E_orig, 1000, 1e-12);
-        const Vmat = new MultiArray([V.length, V.length]);
-        Vmat.array = V;
+        const Vmat = new MultiArray([V.rows, V.rows]);
+        MultiArrayStorage.assignMatrix(Vmat, V);
         const n = Vmat.dimension[0];
         // --- Reconstrução ---
         const Dmat = new MultiArray([n, n]);
-        Dmat.array = LAPACK.diag(D);
+        MultiArrayStorage.assignMatrix(Dmat, LAPACK.diag(D));
         const Vh = LinearAlgebra.ctranspose(Vmat);
         const Trec = MathOperation.mtimes(MathOperation.mtimes(Vmat, Dmat), Vh) as MultiArray;
         console.log('=== T reconstruída via V·D·Vᴴ ===');
@@ -567,7 +574,7 @@ abstract class LAPACKtest {
         let normF_squared = Complex.zero();
         for (let i = 0; i < n; i++) {
             for (let j = 0; j < n; j++) {
-                const val = diff.array[i][j] as ComplexType;
+                const val = diff.array[MultiArrayStorage.rowColumnIndex(diff.dimension, i, j)] as ComplexType;
                 normF_squared = Complex.add(normF_squared, Complex.abs2(val));
             }
         }
@@ -578,7 +585,7 @@ abstract class LAPACKtest {
         let sum = 0;
         for (let i = 0; i < n; i++) {
             for (let j = 0; j < n; j++) {
-                const val = VVh.array[i][j] as ComplexType;
+                const val = VVh.array[MultiArrayStorage.rowColumnIndex(VVh.dimension, i, j)] as ComplexType;
                 sum += (i === j ? Complex.realToNumber(val) - 1 : Complex.realToNumber(val)) ** 2 + Complex.imagToNumber(val) ** 2;
             }
         }
@@ -589,13 +596,13 @@ abstract class LAPACKtest {
     public static test_jacobi_hermitian_via_real2n = (): void => {
         const { interpreter, n, T0, T } = LAPACKtest.start_test_complex_tridiagonal_hermitian_to_real2n();
         // --- 1. Executa Jacobi real ---
-        const { D, V } = LAPACK.jacobi_real_symmetric_dense(T.array as ComplexType[][], 1000, 1e-12);
+        const { D, V } = LAPACK.jacobi_real_symmetric_dense(MultiArrayStorage.matrix(T) as MatrixRef<ComplexType>, 1000, 1e-12);
         // --- 2. Reconstrói autovetores complexos ---
-        const Z = new MultiArray([V.length / 2, V.length / 2]);
-        Z.array = LAPACK.real2n_to_complex_eigenvectors(V);
+        const Z = new MultiArray([V.rows / 2, V.rows / 2]);
+        MultiArrayStorage.assignMatrix(Z, LAPACK.real2n_to_complex_eigenvectors(V));
         // --- 3. Reconstrução T ≈ Z·D·Zᴴ ---
         const Dmat = new MultiArray([n, n]);
-        Dmat.array = LAPACK.diag(D);
+        MultiArrayStorage.assignMatrix(Dmat, LAPACK.diag(D));
         const Zh = LinearAlgebra.ctranspose(Z);
         const Trec = MathOperation.mtimes(MathOperation.mtimes(Z, Dmat), Zh) as MultiArray;
         console.log('=== T reconstruída via Z·D·Zᴴ ===');
@@ -608,7 +615,7 @@ abstract class LAPACKtest {
         let normF_squared = Complex.zero();
         for (let i = 0; i < n; i++) {
             for (let j = 0; j < n; j++) {
-                const val = diff.array[i][j] as ComplexType;
+                const val = diff.array[MultiArrayStorage.rowColumnIndex(diff.dimension, i, j)] as ComplexType;
                 normF_squared = Complex.add(normF_squared, Complex.abs2(val));
             }
         }
@@ -622,7 +629,7 @@ abstract class LAPACKtest {
                 let sum = 0;
                 for (let i = 0; i < n; i++) {
                     for (let j = 0; j < n; j++) {
-                        const val = ZZh.array[i][j] as ComplexType;
+                        const val = ZZh.array[MultiArrayStorage.rowColumnIndex(ZZh.dimension, i, j)] as ComplexType;
                         sum += (i === j ? Complex.realToNumber(val) - 1 : Complex.realToNumber(val)) ** 2 + Complex.imagToNumber(val) ** 2;
                     }
                 }
@@ -637,53 +644,53 @@ abstract class LAPACKtest {
 
         const randomComplex = (): ComplexType => Complex.create(rand(), rand());
 
-        const randomHermitian = (n: number): ComplexType[][] => {
-            const A: ComplexType[][] = Array.from({ length: n }, () => Array.from({ length: n }));
+        const randomHermitian = (n: number): MatrixRef<ComplexType> => {
+            const A: MatrixRef<ComplexType> = MatrixStorage.create<ComplexType>(n, n);
 
             for (let i = 0; i < n; i++) {
                 // diagonal real
-                A[i][i] = Complex.create(rand(), 0);
+                A.data[A.offset + i + i * A.leadingDimension] = Complex.create(rand(), 0);
                 for (let j = i + 1; j < n; j++) {
                     const z = randomComplex();
-                    A[i][j] = z;
-                    A[j][i] = Complex.conj(z);
+                    A.data[A.offset + i + j * A.leadingDimension] = z;
+                    A.data[A.offset + j + i * A.leadingDimension] = Complex.conj(z);
                 }
             }
             return A;
         };
 
-        const matMul = (A: ComplexType[][], B: ComplexType[][]): ComplexType[][] => {
-            const n = A.length;
-            const C: ComplexType[][] = Array.from({ length: n }, () => Array.from({ length: n }, () => Complex.zero()));
+        const matMul = (A: MatrixRef<ComplexType>, B: MatrixRef<ComplexType>): MatrixRef<ComplexType> => {
+            const n = A.rows;
+            const C: MatrixRef<ComplexType> = MatrixStorage.create<ComplexType>(n, n, (_rowIndex, _columnIndex) => Complex.zero());
             for (let i = 0; i < n; i++) {
                 for (let j = 0; j < n; j++) {
                     let s = Complex.zero();
                     for (let k = 0; k < n; k++) {
-                        Complex.mulAndSumTo(s, A[i][k], B[k][j]);
+                        Complex.mulAndSumTo(s, A.data[A.offset + i + k * A.leadingDimension], B.data[B.offset + k + j * B.leadingDimension]);
                     }
-                    C[i][j] = s;
+                    C.data[C.offset + i + j * C.leadingDimension] = s;
                 }
             }
             return C;
         };
 
-        const matConjTranspose = (A: ComplexType[][]): ComplexType[][] => {
-            const n = A.length;
-            const B: ComplexType[][] = Array.from({ length: n }, () => Array.from({ length: n }));
+        const matConjTranspose = (A: MatrixRef<ComplexType>): MatrixRef<ComplexType> => {
+            const n = A.rows;
+            const B: MatrixRef<ComplexType> = MatrixStorage.create<ComplexType>(n, n);
             for (let i = 0; i < n; i++) {
                 for (let j = 0; j < n; j++) {
-                    B[j][i] = Complex.conj(A[i][j]);
+                    B.data[B.offset + j + i * B.leadingDimension] = Complex.conj(A.data[A.offset + i + j * A.leadingDimension]);
                 }
             }
             return B;
         };
 
-        const frobNorm = (A: ComplexType[][]): number => {
+        const frobNorm = (A: MatrixRef<ComplexType>): number => {
             let s = 0;
-            const n = A.length;
+            const n = A.rows;
             for (let i = 0; i < n; i++) {
                 for (let j = 0; j < n; j++) {
-                    const v = Complex.realToNumber(Complex.abs(A[i][j]));
+                    const v = Complex.realToNumber(Complex.abs(A.data[A.offset + i + j * A.leadingDimension]));
                     s += v * v;
                 }
             }
@@ -708,7 +715,7 @@ abstract class LAPACKtest {
 
             // erro de ortonormalidade
             for (let i = 0; i < n; i++) {
-                VhV[i][i] = Complex.sub(VhV[i][i], Complex.one());
+                VhV.data[VhV.offset + i + i * VhV.leadingDimension] = Complex.sub(VhV.data[VhV.offset + i + i * VhV.leadingDimension], Complex.one());
             }
             const errOrtho = frobNorm(VhV);
 
@@ -718,7 +725,7 @@ abstract class LAPACKtest {
 
             // zerar diagonal esperada
             for (let i = 0; i < n; i++) {
-                VhAV[i][i] = Complex.sub(VhAV[i][i], D[i]);
+                VhAV.data[VhAV.offset + i + i * VhAV.leadingDimension] = Complex.sub(VhAV.data[VhAV.offset + i + i * VhAV.leadingDimension], D[i]);
             }
 
             // erro fora da diagonal
@@ -726,7 +733,7 @@ abstract class LAPACKtest {
             for (let i = 0; i < n; i++) {
                 for (let j = 0; j < n; j++) {
                     if (i !== j) {
-                        const v = Complex.realToNumber(Complex.abs(VhAV[i][j]));
+                        const v = Complex.realToNumber(Complex.abs(VhAV.data[VhAV.offset + i + j * VhAV.leadingDimension]));
                         off += v * v;
                     }
                 }
@@ -752,31 +759,31 @@ abstract class LAPACKtest {
         const n = D.length;
         const T0_array = LAPACK.tridiagonal_hermitian_to_dense(D, E);
         const T = new MultiArray([n, n]);
-        T.array = T0_array;
+        MultiArrayStorage.assignMatrix(T, T0_array);
         const Torig = new MultiArray([n, n]);
         Torig.array = JSON.parse(JSON.stringify(T.array));
         const Z = LAPACKunused.jacobi_hermitian_full(T, 50, 1e-12);
         const Zh = LinearAlgebra.ctranspose(Z);
         const Dfinal = new MultiArray([n, n]);
-        Dfinal.array = LAPACK.diag(Array.from({ length: n }, (_, i) => T.array[i][i] as ComplexType));
+        MultiArrayStorage.assignMatrix(Dfinal, LAPACK.diag(Array.from({ length: n }, (_, i) => T.array[MultiArrayStorage.rowColumnIndex(T.dimension, i, i)] as ComplexType)));
         const Trec = MathOperation.mtimes(MathOperation.mtimes(Z, Dfinal), Zh) as MultiArray;
         const diff = MathOperation.minus(Trec, Torig) as MultiArray;
         let normF2 = Complex.zero();
         for (let i = 0; i < n; i++) {
             for (let j = 0; j < n; j++) {
-                normF2 = Complex.add(normF2, Complex.abs2(diff.array[i][j] as ComplexType));
+                normF2 = Complex.add(normF2, Complex.abs2(diff.array[MultiArrayStorage.rowColumnIndex(diff.dimension, i, j)] as ComplexType));
             }
         }
         const normF = Complex.sqrt(normF2);
         console.log('||T - Z·D·Zᴴ||_F =', Complex.unparse(normF, interpreter));
         const ZZh = MathOperation.mtimes(Zh, Z) as MultiArray;
         const I = new MultiArray([n, n]);
-        I.array = LAPACK.eye(n, n);
+        MultiArrayStorage.assignMatrix(I, LAPACK.eye(n, n));
         const diffZ = MathOperation.minus(ZZh, I) as MultiArray;
         let normZ2 = Complex.zero();
         for (let i = 0; i < n; i++) {
             for (let j = 0; j < n; j++) {
-                normZ2 = Complex.add(normZ2, Complex.abs2(diffZ.array[i][j] as ComplexType));
+                normZ2 = Complex.add(normZ2, Complex.abs2(diffZ.array[MultiArrayStorage.rowColumnIndex(diffZ.dimension, i, j)] as ComplexType));
             }
         }
         const normZ = Complex.sqrt(normZ2);
@@ -792,7 +799,7 @@ abstract class LAPACKtest {
 
         // --- 4. Reconstrução espectral ---
         const Dmat = new MultiArray([n, n]);
-        Dmat.array = LAPACK.diag(D_work);
+        MultiArrayStorage.assignMatrix(Dmat, LAPACK.diag(D_work));
 
         const Zh = LinearAlgebra.ctranspose(Z);
         const Trec = MathOperation.mtimes(MathOperation.mtimes(Z, Dmat), Zh) as MultiArray;
@@ -810,7 +817,7 @@ abstract class LAPACKtest {
         let errRecSq = Complex.zero();
         for (let i = 0; i < n; i++) {
             for (let j = 0; j < n; j++) {
-                errRecSq = Complex.add(errRecSq, Complex.abs2(diff.array[i][j] as ComplexType));
+                errRecSq = Complex.add(errRecSq, Complex.abs2(diff.array[MultiArrayStorage.rowColumnIndex(diff.dimension, i, j)] as ComplexType));
             }
         }
         const errRec = Complex.sqrt(errRecSq);
@@ -822,7 +829,7 @@ abstract class LAPACKtest {
         let errUnit = 0;
         for (let i = 0; i < n; i++) {
             for (let j = 0; j < n; j++) {
-                const v = ZZh.array[i][j] as ComplexType;
+                const v = ZZh.array[MultiArrayStorage.rowColumnIndex(ZZh.dimension, i, j)] as ComplexType;
                 const dr = i === j ? Complex.realToNumber(v) - 1 : Complex.realToNumber(v);
                 errUnit += dr * dr + Complex.imagToNumber(v) * Complex.imagToNumber(v);
             }
@@ -842,15 +849,15 @@ abstract class LAPACKtest {
         LAPACKunused.applyGivensTridiagonal(D, E, 0, c, s);
 
         const T1 = new MultiArray([3, 3]);
-        T1.array = LAPACK.tridiagonal_hermitian_to_dense(D, E);
+        MultiArrayStorage.assignMatrix(T1, LAPACK.tridiagonal_hermitian_to_dense(D, E));
 
         // Constrói G explicitamente
         const G = new MultiArray([3, 3]);
-        G.array = LAPACK.eye(3, 3);
-        G.array[0][0] = c;
-        G.array[0][1] = s;
-        G.array[1][0] = Complex.neg(Complex.conj(s));
-        G.array[1][1] = Complex.conj(c);
+        MultiArrayStorage.assignMatrix(G, LAPACK.eye(3, 3));
+        G.array[MultiArrayStorage.rowColumnIndex(G.dimension, 0, 0)] = c;
+        G.array[MultiArrayStorage.rowColumnIndex(G.dimension, 0, 1)] = s;
+        G.array[MultiArrayStorage.rowColumnIndex(G.dimension, 1, 0)] = Complex.neg(Complex.conj(s));
+        G.array[MultiArrayStorage.rowColumnIndex(G.dimension, 1, 1)] = Complex.conj(c);
 
         const Gh = LinearAlgebra.ctranspose(G);
         const GTG = MathOperation.mtimes(MathOperation.mtimes(Gh, T0), G) as MultiArray;
@@ -870,7 +877,7 @@ abstract class LAPACKtest {
         const n = D_orig.length;
 
         const T0 = new MultiArray([n, n]);
-        T0.array = LAPACK.tridiagonal_hermitian_to_dense(D_orig, E_orig);
+        MultiArrayStorage.assignMatrix(T0, LAPACK.tridiagonal_hermitian_to_dense(D_orig, E_orig));
 
         const D = D_orig.map((c) => Complex.copy(c));
         const E = E_orig.map((c) => Complex.copy(c));
@@ -878,10 +885,10 @@ abstract class LAPACKtest {
         const Z_array = LAPACKunused.numeric_qr_hermitian_tridiagonal(D, E, 2000, 1e-12);
 
         const Z = new MultiArray([n, n]);
-        Z.array = Z_array;
+        MultiArrayStorage.assignMatrix(Z, Z_array);
 
         const Dmat = new MultiArray([n, n]);
-        Dmat.array = LAPACK.diag(D);
+        MultiArrayStorage.assignMatrix(Dmat, LAPACK.diag(D));
 
         const Zh = LinearAlgebra.ctranspose(Z);
         const Trec = MathOperation.mtimes(MathOperation.mtimes(Z, Dmat), Zh) as MultiArray;
@@ -891,7 +898,7 @@ abstract class LAPACKtest {
         let err2 = Complex.zero();
         for (let i = 0; i < n; i++) {
             for (let j = 0; j < n; j++) {
-                err2 = Complex.add(err2, Complex.abs2(diff.array[i][j] as ComplexType));
+                err2 = Complex.add(err2, Complex.abs2(diff.array[MultiArrayStorage.rowColumnIndex(diff.dimension, i, j)] as ComplexType));
             }
         }
 
@@ -903,7 +910,7 @@ abstract class LAPACKtest {
         for (let i = 0; i < n; i++) {
             for (let j = 0; j < n; j++) {
                 const target = i === j ? Complex.one() : Complex.zero();
-                unit2 = Complex.add(unit2, Complex.abs2(Complex.sub(ZZh.array[i][j] as ComplexType, target)));
+                unit2 = Complex.add(unit2, Complex.abs2(Complex.sub(ZZh.array[MultiArrayStorage.rowColumnIndex(ZZh.dimension, i, j)] as ComplexType, target)));
             }
         }
 
@@ -927,24 +934,24 @@ abstract class LAPACKtest {
         // === 2. Constrói T original ===
         const T0_array = LAPACK.tridiagonal_hermitian_to_dense(D0, E0);
         const T0 = new MultiArray([n, n]);
-        T0.array = T0_array;
+        MultiArrayStorage.assignMatrix(T0, T0_array);
 
         console.log('=== T original ===');
         console.log(MultiArray.unparse(T0, interpreter));
 
         // === 3. Inicializa Z como identidade ===
         const Z = new MultiArray([n, n]);
-        Z.array = LAPACK.eye(n, n);
+        MultiArrayStorage.assignMatrix(Z, LAPACK.eye(n, n));
 
         // === 4. Executa várias iterações QR ===
         const maxIts = 50;
         for (let it = 0; it < maxIts; it++) {
-            LAPACKunused.qr_step_tridiagonal_hermitian(D, E, Z.array as ComplexType[][]);
+            LAPACKunused.qr_step_tridiagonal_hermitian(D, E, MultiArrayStorage.matrix(Z) as MatrixRef<ComplexType>);
         }
 
         // === 5. Monta D final como matriz diagonal ===
         const Dmat = new MultiArray([n, n]);
-        Dmat.array = LAPACK.diag(D);
+        MultiArrayStorage.assignMatrix(Dmat, LAPACK.diag(D));
 
         // === 6. Reconstrói T ≈ Z·D·Zᴴ ===
         const Zh = LinearAlgebra.ctranspose(Z);
@@ -963,7 +970,7 @@ abstract class LAPACKtest {
         let normF2 = Complex.zero();
         for (let i = 0; i < n; i++) {
             for (let j = 0; j < n; j++) {
-                const v = diff.array[i][j] as ComplexType;
+                const v = diff.array[MultiArrayStorage.rowColumnIndex(diff.dimension, i, j)] as ComplexType;
                 normF2 = Complex.add(normF2, Complex.abs2(v));
             }
         }
@@ -974,14 +981,14 @@ abstract class LAPACKtest {
         // === 9. Teste de unitariedade de Z ===
         const ZZh = MathOperation.mtimes(Zh, Z) as MultiArray;
         const I = new MultiArray([n, n]);
-        I.array = LAPACK.eye(n, n);
+        MultiArrayStorage.assignMatrix(I, LAPACK.eye(n, n));
 
         const diffZ = MathOperation.minus(ZZh, I) as MultiArray;
 
         let normZ2 = Complex.zero();
         for (let i = 0; i < n; i++) {
             for (let j = 0; j < n; j++) {
-                const v = diffZ.array[i][j] as ComplexType;
+                const v = diffZ.array[MultiArrayStorage.rowColumnIndex(diffZ.dimension, i, j)] as ComplexType;
                 normZ2 = Complex.add(normZ2, Complex.abs2(v));
             }
         }
@@ -1004,17 +1011,17 @@ abstract class LAPACKtest {
         // --- 1. Matriz tridiagonal original ---
         const T0_array = LAPACK.tridiagonal_hermitian_to_dense(D, E);
         const T0 = new MultiArray([n, n]);
-        T0.array = T0_array;
+        MultiArrayStorage.assignMatrix(T0, T0_array);
 
         // --- 2. Computa autovalores e autovetores ---
         const { D: Dwork, V } = LAPACKunused.numeric_steqr_tridiagonal_bulge(D, E, 2000);
 
         // --- 3. Constrói Z e matriz diagonal de autovalores ---
         const Z = new MultiArray([n, n]);
-        Z.array = V;
+        MultiArrayStorage.assignMatrix(Z, V);
 
         const Dmat = new MultiArray([n, n]);
-        Dmat.array = LAPACK.diag(Dwork);
+        MultiArrayStorage.assignMatrix(Dmat, LAPACK.diag(Dwork));
 
         // --- 4. Calcula T reconstruída: Zᴴ·Dmat·Z ---
         const Zh = LinearAlgebra.ctranspose(Z); // Zᴴ
@@ -1027,7 +1034,7 @@ abstract class LAPACKtest {
         let normF = Complex.zero();
         for (let i = 0; i < n; i++) {
             for (let j = 0; j < n; j++) {
-                const val = diff.array[i][j] as ComplexType;
+                const val = diff.array[MultiArrayStorage.rowColumnIndex(diff.dimension, i, j)] as ComplexType;
                 normF = Complex.add(normF, Complex.power(Complex.abs(val), Complex.create(2)));
             }
         }
@@ -1056,7 +1063,12 @@ abstract class LAPACKtest {
                 let sumReal = 0;
                 for (let k = 0; k < n; k++) {
                     // conj(a)*b is complex; we only care numeric magnitude of deviation -> use real part
-                    sumReal += Complex.realToNumber(Complex.mul(Complex.conj(V.array[k][i] as ComplexType), V.array[k][j] as ComplexType));
+                    sumReal += Complex.realToNumber(
+                        Complex.mul(
+                            Complex.conj(V.array[MultiArrayStorage.rowColumnIndex(V.dimension, k, i)] as ComplexType),
+                            V.array[MultiArrayStorage.rowColumnIndex(V.dimension, k, j)] as ComplexType,
+                        ),
+                    );
                 }
                 Gnum[i][j] = sumReal;
             }
@@ -1084,19 +1096,19 @@ abstract class LAPACKtest {
      * @param Dcol
      * @returns
      */
-    public static readonly diag_eigenpairs = (A: ComplexType[][], V: MultiArray, Dcol: MultiArray) => {
-        const n = A.length;
+    public static readonly diag_eigenpairs = (A: MatrixRef<ComplexType>, V: MultiArray, Dcol: MultiArray) => {
+        const n = A.rows;
         const out: any[] = [];
         for (let j = 0; j < n; j++) {
             // build v = column j
             const v: ComplexType[] = new Array(n);
-            for (let i = 0; i < n; i++) v[i] = V.array[i][j] as ComplexType;
+            for (let i = 0; i < n; i++) v[i] = V.array[MultiArrayStorage.rowColumnIndex(V.dimension, i, j)] as ComplexType;
             // compute vᴴ * A * v  (ComplexType)
             // first w = A * v
             const w: ComplexType[] = new Array(n).fill(Complex.zero());
             for (let i = 0; i < n; i++) {
                 let s = Complex.zero();
-                for (let k = 0; k < n; k++) s = Complex.add(s, Complex.mul(A[i][k], v[k]));
+                for (let k = 0; k < n; k++) s = Complex.add(s, Complex.mul(A.data[A.offset + i + k * A.leadingDimension], v[k]));
                 w[i] = s;
             }
             // numerator = vᴴ * w
@@ -1108,7 +1120,7 @@ abstract class LAPACKtest {
             // Rayleigh quotient rq = numer / denom
             const rq = Complex.rdiv(numer, denom);
             // lambda from Dcol
-            const lambda = Dcol.array[j][0] as ComplexType;
+            const lambda = Dcol.array[MultiArrayStorage.rowColumnIndex(Dcol.dimension, j, 0)] as ComplexType;
             // diff = lambda - rq
             const diff = Complex.sub(lambda, rq);
             const diffNum = Complex.realToNumber(Complex.abs(diff)); // magnitude of difference
@@ -1199,7 +1211,7 @@ abstract class LAPACKtest {
 
         const T0_array = LAPACK.tridiagonal_hermitian_to_dense(D_orig, E_orig);
         const T0 = new MultiArray([n, n]);
-        T0.array = T0_array;
+        MultiArrayStorage.assignMatrix(T0, T0_array);
 
         console.log('=== T original ===');
         console.log(MultiArray.unparse(T0, interpreter));
@@ -1216,13 +1228,13 @@ abstract class LAPACKtest {
         const Z_array = LAPACKunused.numeric_qr_bulge_chasing_hermitian_refined(D_work, E_work, maxSweeps, tol);
 
         const Z = new MultiArray([n, n]);
-        Z.array = Z_array;
+        MultiArrayStorage.assignMatrix(Z, Z_array);
 
         // ============================================================
         // 3. Reconstrução T ≈ Z·D·Zᴴ
         // ============================================================
         const Dmat = new MultiArray([n, n]);
-        Dmat.array = LAPACK.diag(D_work);
+        MultiArrayStorage.assignMatrix(Dmat, LAPACK.diag(D_work));
 
         const Zh = LinearAlgebra.ctranspose(Z);
         const T_approx = MathOperation.mtimes(MathOperation.mtimes(Z, Dmat), Zh) as MultiArray;
@@ -1238,7 +1250,7 @@ abstract class LAPACKtest {
         let errRec2 = Complex.zero();
         for (let i = 0; i < n; i++) {
             for (let j = 0; j < n; j++) {
-                errRec2 = Complex.add(errRec2, Complex.abs2(diff.array[i][j] as ComplexType));
+                errRec2 = Complex.add(errRec2, Complex.abs2(diff.array[MultiArrayStorage.rowColumnIndex(diff.dimension, i, j)] as ComplexType));
             }
         }
 
@@ -1254,7 +1266,7 @@ abstract class LAPACKtest {
             for (let j = 0; j < n; j++) {
                 const target = i === j ? Complex.one() : Complex.zero();
 
-                const diff = Complex.sub(ZZh.array[i][j] as ComplexType, target);
+                const diff = Complex.sub(ZZh.array[MultiArrayStorage.rowColumnIndex(ZZh.dimension, i, j)] as ComplexType, target);
 
                 errUnit2 = Complex.add(errUnit2, Complex.abs2(diff));
             }
@@ -1278,7 +1290,7 @@ abstract class LAPACKtest {
         const Tfinal_array = LAPACK.tridiagonal_hermitian_to_dense(D_work, E_work);
 
         const Tfinal = new MultiArray([n, n]);
-        Tfinal.array = Tfinal_array;
+        MultiArrayStorage.assignMatrix(Tfinal, Tfinal_array);
 
         console.log('=== T final implícito (D_work, E_work) ===');
         console.log(MultiArray.unparse(Tfinal, interpreter));
@@ -1296,10 +1308,10 @@ abstract class LAPACKtest {
 
         // Constrói G explicitamente
         const G = new MultiArray([2, 2]);
-        G.array = [
+        MultiArrayStorage.assignRows(G, [
             [c, s],
             [Complex.neg(Complex.conj(s)), Complex.conj(c)],
-        ];
+        ]);
 
         const Gh = LinearAlgebra.ctranspose(G);
         const GhG = MathOperation.mtimes(Gh, G) as MultiArray;
@@ -1313,7 +1325,7 @@ abstract class LAPACKtest {
 
         const n = 4;
         const Z = new MultiArray([n, n]);
-        Z.array = LAPACK.eye(n, n);
+        MultiArrayStorage.assignMatrix(Z, LAPACK.eye(n, n));
 
         const { c, s } = LAPACKunused.complexGivens(Complex.create(1.2, -0.4), Complex.create(0.7, 0.9));
 

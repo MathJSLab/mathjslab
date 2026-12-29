@@ -1,7 +1,10 @@
+import { type MatrixRef, type VectorRef, vectorRef } from './ArrayReference';
+import { MatrixStorage } from './MatrixStorage';
 import { type ComplexType, type NumLikeType, Complex, toNumber } from './Complex';
 import { type ElementType, MultiArray } from './MultiArray';
 import { BLAS } from './BLAS';
 import { normalizeNumericMatrix } from './NumericalScale';
+import { MultiArrayStorage } from './MultiArrayStorage';
 
 const EXPECT_TOL = 1e-14;
 
@@ -60,7 +63,13 @@ abstract class LAPACK {
             throw new Error(`LAPACK.mtimes: nonconformant arguments (op1 is ${left.dimension.join('x')}, op2 is ${right.dimension.join('x')}).`);
         }
         const result = new MultiArray([rows, columns]);
-        BLAS.gemm(Complex.one(), left.array as ComplexType[][], rows, inner, right.array as ComplexType[][], columns, Complex.zero(), result.array as ComplexType[][]);
+        BLAS.gemm(
+            Complex.one(),
+            MatrixStorage.submatrix(MultiArrayStorage.matrix(left) as MatrixRef<ComplexType>, 0, 0, rows, inner),
+            MatrixStorage.submatrix(MultiArrayStorage.matrix(right) as MatrixRef<ComplexType>, 0, 0, inner, columns),
+            Complex.zero(),
+            MatrixStorage.submatrix(MultiArrayStorage.matrix(result) as MatrixRef<ComplexType>, 0, 0, rows, columns),
+        );
         MultiArray.setType(result);
         return result;
     };
@@ -83,21 +92,21 @@ abstract class LAPACK {
     /**
      * Test whether a matrix is Hermitian: M = Mᴴ
      *
-     * @param M Matrix in row-major order (ComplexType[][])
+     * @param M Column-major matrix descriptor (MatrixRef<ComplexType>)
      * @returns true if Hermitian within tolerance
      */
-    public static readonly is_hermitian = (M: ComplexType[][]): boolean => {
-        const n = M.length;
+    public static readonly is_hermitian = (M: MatrixRef<ComplexType>): boolean => {
+        const n = M.rows;
         if (n === 0) return true;
-        if (M[0].length !== n) return false;
+        if (MatrixStorage.requiredColumns(M) !== n) return false;
         const tol = EXPECT_TOL;
         for (let i = 0; i < n; i++) {
             // Diagonal must be real
-            const diag = M[i][i];
+            const diag = M.data[M.offset + i + i * M.leadingDimension];
             if (Math.abs(toNumber(diag.im)) > tol) return false;
             for (let j = i + 1; j < n; j++) {
-                const a = M[i][j];
-                const b = M[j][i];
+                const a = M.data[M.offset + i + j * M.leadingDimension];
+                const b = M.data[M.offset + j + i * M.leadingDimension];
                 // a == conj(b)
                 const diffRe = toNumber(a.re) - toNumber(b.re);
                 const diffIm = toNumber(a.im) + toNumber(b.im);
@@ -114,36 +123,36 @@ abstract class LAPACK {
      * If it succeeds without encountering a non-positive pivot,
      * the matrix is considered positive definite.
      *
-     * @param M Hermitian matrix (ComplexType[][])
+     * @param M Hermitian matrix (MatrixRef<ComplexType>)
      * @returns true if positive definite
      */
-    public static readonly is_positive_definite = (M: ComplexType[][]): boolean => {
-        const n = M.length;
+    public static readonly is_positive_definite = (M: MatrixRef<ComplexType>): boolean => {
+        const n = M.rows;
         if (n === 0) return true;
-        if (M[0].length !== n) return false;
+        if (MatrixStorage.requiredColumns(M) !== n) return false;
         // Must be Hermitian first
         if (!LAPACK.is_hermitian(M)) return false;
         const tol = EXPECT_TOL;
         // Local copy (we must not overwrite input)
-        const A: ComplexType[][] = Array.from({ length: n }, (_, i) => Array.from({ length: n }, (_, j) => Complex.copy(M[i][j])));
+        const A: MatrixRef<ComplexType> = MatrixStorage.create<ComplexType>(n, n, (i, j) => Complex.copy(M.data[M.offset + i + j * M.leadingDimension]));
         // Simple Cholesky (lower triangular)
         for (let k = 0; k < n; k++) {
-            let sum = A[k][k];
+            let sum = A.data[A.offset + k + k * A.leadingDimension];
             for (let j = 0; j < k; j++) {
-                const ljk = A[k][j];
+                const ljk = A.data[A.offset + k + j * A.leadingDimension];
                 sum = Complex.sub(sum, Complex.mul(ljk, Complex.conj(ljk))) as ComplexType;
             }
             // Pivot must be real and positive
             if (Math.abs(toNumber(sum.im)) > tol) return false;
             if (toNumber(sum.re) <= tol) return false;
             const diag = Complex.create(Math.sqrt(toNumber(sum.re)), 0);
-            A[k][k] = diag;
+            A.data[A.offset + k + k * A.leadingDimension] = diag;
             for (let i = k + 1; i < n; i++) {
-                let s = A[i][k];
+                let s = A.data[A.offset + i + k * A.leadingDimension];
                 for (let j = 0; j < k; j++) {
-                    s = Complex.sub(s, Complex.mul(A[i][j], Complex.conj(A[k][j]))) as ComplexType;
+                    s = Complex.sub(s, Complex.mul(A.data[A.offset + i + j * A.leadingDimension], Complex.conj(A.data[A.offset + k + j * A.leadingDimension]))) as ComplexType;
                 }
-                A[i][k] = Complex.rdiv(s, diag);
+                A.data[A.offset + i + k * A.leadingDimension] = Complex.rdiv(s, diag);
             }
         }
         return true;
@@ -162,74 +171,23 @@ abstract class LAPACK {
      * @param colEnd Optional 0-based column end to which the swaps are applied (inclusive).
      * @returns
      */
-    public static readonly laswp = (A: ComplexType[][], dim: number[], k1: number, k2: number, ipiv: number[], incx: number, colStart?: number, colEnd?: number): void => {
-        const d0 = dim[0]; // rows per page (first dimension)
-        const d1 = dim[1]; // cols
-        const totalPages = dim.length === 2 ? 1 : dim.slice(2).reduce((p, c) => p * c, 1);
-        // default column range: all columns (0-based)
-        const jStart = colStart === undefined ? 0 : colStart;
-        const jEnd = colEnd === undefined ? d1 - 1 : colEnd;
-        // if (jStart < 0 || jEnd >= d1 || jStart > jEnd) throw new Error('laswp: invalid column range');
+    public static readonly laswp = (A: MultiArray, k1: number, k2: number, ipiv: number[], incx: number, colStart?: number, colEnd?: number): void => {
+        const [m, n, ...tail] = A.dimension,
+            pages = tail.reduce((a, b) => a * b, 1),
+            first = colStart ?? 0,
+            last = colEnd ?? n - 1;
         if (!ipiv || ipiv.length === 0) return;
-        // Determine if ipiv is 1-based (LAPACK) or 0-based (JS style).
-        // Heuristic: if any ipiv value is 0, assume 0-based; if all >=1 assume 1-based.
-        const minIp = Math.min(...ipiv);
-        const isZeroBased = minIp === 0;
-        // Convert access: pivotIndexRaw = ipiv[ix] ; pivotIndex = isZeroBased ? pivotIndexRaw : pivotIndexRaw - 1
-        // Validate k1/k2 are within 1..d0  (they are row indices within the first dimension)
-        // LAPACK uses 1-based local row indices. We'll not convert them automatically to zero-based for ipiv.
-        // if (k1 < 1 || k2 < 1 || k1 > d0 || k2 > d0) {
-        //     // It's valid for k1/k2 to be in 1..d0; but laswp may be called with k2==d0
-        //     // We won't error out if k1/k2 exceed d0 when pages exist: rows are per-page.
-        //     // However for safety, we allow k1,k2 in 1..d0.
-        //     // If outside, throw to signal incorrect usage.
-        //     throw new Error(`laswp: k1 and k2 should be in 1..${d0} (they are 1-based local row indices)`);
-        // }
-        // Loop i from k1 to k2 stepping incx (LAPACK convention: 1-based)
-        // if (incx === 0) throw new Error('laswp: incx must be non-zero');
-        if (incx > 0) {
-            for (let i = k1; i <= k2; i += incx) {
-                const idx = i - 1; // zero-based local row index within page
-                // ipiv array indexing in LAPACK: ipiv[i-1] corresponds to pivot for row i
-                const pivRaw = ipiv[i - 1];
-                const piv = isZeroBased ? pivRaw : pivRaw - 1;
-                // if (piv < 0 || piv >= d0) {
-                //     throw new Error(`laswp: pivot index out of range for local rows. pivot=${pivRaw} (converted ${piv}), expected in 0..${d0 - 1}`);
-                // }
-                if (piv === idx) continue; // no swap needed
-                // For each page p, swap global rows r1 = p*d0 + idx  and r2 = p*d0 + piv
-                for (let p = 0; p < totalPages; p++) {
-                    const r1 = p * d0 + idx;
-                    const r2 = p * d0 + piv;
-                    // swap columns jStart..jEnd
-                    for (let j = jStart; j <= jEnd; j++) {
-                        const tmp = A[r1][j];
-                        A[r1][j] = A[r2][j];
-                        A[r2][j] = tmp;
-                    }
+        const zeroBased = Math.min(...ipiv) === 0;
+        for (let i = k1; incx > 0 ? i <= k2 : i >= k2; i += incx) {
+            const r = i - 1,
+                pivot = zeroBased ? ipiv[i - 1] : ipiv[i - 1] - 1;
+            if (pivot === r) continue;
+            for (let p = 0; p < pages; p++)
+                for (let j = first; j <= last; j++) {
+                    const a = p * m * n + j * m + r,
+                        b = p * m * n + j * m + pivot;
+                    [A.array[a], A.array[b]] = [A.array[b], A.array[a]];
                 }
-            }
-        } else {
-            // incx < 0
-            for (let i = k1; i >= k2; i += incx) {
-                // note: incx negative so i decreases
-                const idx = i - 1;
-                const pivRaw = ipiv[i - 1];
-                const piv = isZeroBased ? pivRaw : pivRaw - 1;
-                // if (piv < 0 || piv >= d0) {
-                //     throw new Error(`laswp: pivot index out of range for local rows. pivot=${pivRaw} (converted ${piv}), expected in 0..${d0 - 1}`);
-                // }
-                if (piv === idx) continue;
-                for (let p = 0; p < totalPages; p++) {
-                    const r1 = p * d0 + idx;
-                    const r2 = p * d0 + piv;
-                    for (let j = jStart; j <= jEnd; j++) {
-                        const tmp = A[r1][j];
-                        A[r1][j] = A[r2][j];
-                        A[r2][j] = tmp;
-                    }
-                }
-            }
         }
     };
 
@@ -241,12 +199,11 @@ abstract class LAPACK {
      * @param row1 First row index to swap.
      * @param row2 Second row index to swap.
      */
-    public static readonly laswp_rows = (M: ComplexType[][], dim: number[], row1: number, row2: number): void => {
-        const k1 = row1 + 1; // LAPACK 1-based
-        const k2 = k1; // Single row.
-        const ipiv = [];
-        ipiv[k1 - 1] = row2 + 1; // LAPACK 1-based
-        LAPACK.laswp(M, dim, k1, k2, ipiv, +1);
+    public static readonly laswp_rows = (A: MultiArray, row1: number, row2: number): void => {
+        if (row1 === row2) return;
+        const ipiv = new Array(A.dimension[0]).fill(0).map((_, i) => i + 1);
+        ipiv[row1] = row2 + 1;
+        LAPACK.laswp(A, row1 + 1, row1 + 1, ipiv, 1);
     };
 
     /**
@@ -257,19 +214,18 @@ abstract class LAPACK {
      * @param col1 First column index to swap.
      * @param col2 Second column index to swap.
      */
-    public static readonly laswp_cols = (M: ComplexType[][], dim: number[], col1: number, col2: number): void => {
-        const d0 = dim[0];
-        const totalPages = dim.length === 2 ? 1 : dim.slice(2).reduce((a, b) => a * b, 1);
-        const totalRows = d0 * totalPages;
-        for (let i = 0; i < totalRows; i++) {
-            const tmp = M[i][col1];
-            M[i][col1] = M[i][col2];
-            M[i][col2] = tmp;
-        }
+    public static readonly laswp_cols = (A: MultiArray, col1: number, col2: number): void => {
+        const [m, n, ...tail] = A.dimension;
+        for (let p = 0; p < tail.reduce((a, b) => a * b, 1); p++)
+            for (let i = 0; i < m; i++) {
+                const a = p * m * n + col1 * m + i,
+                    b = p * m * n + col2 * m + i;
+                [A.array[a], A.array[b]] = [A.array[b], A.array[a]];
+            }
     };
 
     /**
-     * Returns a 2D or ND-aware identity matrix (`ComplexType[][]`), row-major.
+     * Returns a canonical MultiArray identity on each page.
      * Optimized for internal `BLAS`/`LAPACK` operations.
      * Supports arbitrary number of dimensions.
      *
@@ -281,32 +237,15 @@ abstract class LAPACK {
      * Each 2-D page `[m,n]` in `ND` array gets its own identity.
      * @param dims `number[] | ...number`
      */
-    public static readonly eye = (...dims: (number | number[])[]): ComplexType[][] => {
-        const fullDims: number[] = dims.flat();
-        const m = fullDims[0];
-        const n = fullDims[1];
-        if (fullDims.length === 2) {
-            // Fast 2D identity
-            return Array.from({ length: m }, (_, i) => Array.from({ length: n }, (_, j) => (i === j ? Complex.one() : Complex.zero())));
-        } else {
-            // ND-aware: row-major pages
-            const pageCount = fullDims.slice(2).reduce((p, c) => p * c, 1);
-            return Array.from({ length: m * pageCount }, (_, physRow) => {
-                const rowIndexInPage = physRow % m;
-                return Array.from({ length: n }, (_, col) => (rowIndexInPage === col ? Complex.one() : Complex.zero()));
-            });
-        }
-    };
+    public static readonly eye = (...dims: (number | number[])[]): MultiArray => new MultiArray(dims.flat(), (i, j) => (i === j ? Complex.one() : Complex.zero()));
 
-    public static readonly fillFactory = (fill: () => ComplexType): ((...dims: (number | number[])[]) => ComplexType[][]) => {
-        return (...dims: (number | number[])[]): ComplexType[][] => {
-            const fullDims: number[] = dims.flat();
-            return Array.from({ length: fullDims[0] * fullDims.slice(2).reduce((p, c) => p * c, 1) }, () => Array.from({ length: fullDims[1] }, fill));
-        };
-    };
+    public static readonly fillFactory =
+        (fill: () => ComplexType): ((...dims: (number | number[])[]) => MultiArray) =>
+        (...dims) =>
+            new MultiArray(dims.flat(), () => fill());
 
     /**
-     * Returns a 2D or ND-aware null matrix (`ComplexType[][]`), row-major.
+     * Returns a canonical MultiArray filled directly in presentation order.
      * Optimized for internal `BLAS`/`LAPACK` operations.
      * Supports arbitrary number of dimensions.
      *
@@ -322,30 +261,16 @@ abstract class LAPACK {
 
     public static readonly ones = LAPACK.fillFactory(() => Complex.one());
 
-    public static readonly diag = (diag: ComplexType[], k: number = 0, ...dims: (number | number[])[]): ComplexType[][] => {
-        const fullDims = dims.length > 0 ? dims.flat() : [diag.length, diag.length];
-        const m = fullDims[0];
-        const n = fullDims[1];
-        if (fullDims.length === 2) {
-            // Fast 2D diagonal
-            return Array.from({ length: m }, (_, i) => Array.from({ length: n }, (_, j) => (i + k === j ? diag[i] : Complex.zero())));
-        } else {
-            // ND-aware: row-major pages
-            const pageCount = fullDims.slice(2).reduce((p, c) => p * c, 1);
-            return Array.from({ length: m * pageCount }, (_, physRow) => {
-                const rowIndexInPage = physRow % m;
-                return Array.from({ length: n }, (_, col) => (rowIndexInPage + k === col ? diag[rowIndexInPage] : Complex.zero()));
-            });
-        }
-    };
+    public static readonly diag = (diag: ComplexType[], k: number = 0, ...dims: (number | number[])[]): MultiArray =>
+        new MultiArray(dims.length ? dims.flat() : [diag.length, diag.length], (i, j) => (i - 1 + k === j - 1 ? diag[i - 1] : Complex.zero()));
 
-    public static readonly from_diag = (array: ComplexType[][], k: number = 0): ComplexType[] => {
+    public static readonly from_diag = (array: MatrixRef<ComplexType>, k: number = 0): ComplexType[] => {
         const D: ComplexType[] = [];
-        for (let i = 0; i < array.length - Math.abs(k); i++) {
+        for (let i = 0; i < array.rows - Math.abs(k); i++) {
             if (k > 0) {
-                D[i] = array[i][i + k];
+                D[i] = array.data[array.offset + i + (i + k) * array.leadingDimension];
             } else {
-                D[i] = array[i - k][i];
+                D[i] = array.data[array.offset + (i - k) + i * array.leadingDimension];
             }
         }
         return D;
@@ -382,7 +307,7 @@ abstract class LAPACK {
         let sumsq = Complex.one(); // real
         for (let i = 0; i < n; i++) {
             for (let j = 0; j < m; j++) {
-                const z = A.array[i][j] as ComplexType;
+                const z = A.array[MultiArrayStorage.rowColumnIndex(A.dimension, i, j)] as ComplexType;
                 if (!Complex.realIsZero(z)) {
                     const absz = Complex.abs(z); // ComplexType real ≥ 0
 
@@ -441,7 +366,7 @@ abstract class LAPACK {
                 let max = Complex.zero();
                 for (let i = 0; i < n; i++) {
                     for (let j = 0; j < m; j++) {
-                        const v = Complex.abs(A.array[i][j] as ComplexType);
+                        const v = Complex.abs(A.array[MultiArrayStorage.rowColumnIndex(A.dimension, i, j)] as ComplexType);
                         if (Complex.lt(max, v)) {
                             max = v;
                         }
@@ -466,9 +391,9 @@ abstract class LAPACK {
         for (let p = 0; p < pageCount; p++) {
             const pageStart = p * pageStride;
             for (let i = 0; i < M.dimension[0]; i++) {
-                const row = M.array[pageStart + i];
+                const row = MultiArrayStorage.row(M, pageStart + i);
                 for (let j = 0; j < Math.min(i, M.dimension[1]); j++) {
-                    row[j] = Complex.zero();
+                    row.data[row.offset + j * row.increment] = Complex.zero();
                 }
             }
         }
@@ -487,9 +412,9 @@ abstract class LAPACK {
         for (let p = 0; p < pageCount; p++) {
             const pageStart = p * pageStride;
             for (let i = 0; i < M.dimension[0]; i++) {
-                const row = M.array[pageStart + i];
+                const row = MultiArrayStorage.row(M, pageStart + i);
                 for (let j = i + 1; j < M.dimension[1]; j++) {
-                    row[j] = Complex.zero();
+                    row.data[row.offset + j * row.increment] = Complex.zero();
                 }
             }
         }
@@ -504,23 +429,23 @@ abstract class LAPACK {
      * @param k
      * @param kb
      */
-    public static readonly trsm_left_upper_block = (A: ComplexType[][], k: number, kb: number): void => {
-        const n = A[0].length;
+    public static readonly trsm_left_upper_block = (A: MatrixRef<ComplexType>, k: number, kb: number): void => {
+        const n = MatrixStorage.requiredColumns(A);
         // For each column of the right block
         for (let col = k + kb; col < n; col++) {
             // Solve U * x = b, where U is k..k+kb-1
             for (let i = kb - 1; i >= 0; i--) {
                 const row = k + i;
                 // b = A[row, col] - sum_{p=i+1..kb-1} U[i,p]*x[p]
-                let acc = A[row][col] as ComplexType;
+                let acc = A.data[A.offset + row + col * A.leadingDimension] as ComplexType;
                 for (let p = i + 1; p < kb; p++) {
-                    const Up = A[row][k + p] as ComplexType; // U[i,p]
-                    const xp = A[k + p][col] as ComplexType; // x[p]
+                    const Up = A.data[A.offset + row + (k + p) * A.leadingDimension] as ComplexType; // U[i,p]
+                    const xp = A.data[A.offset + (k + p) + col * A.leadingDimension] as ComplexType; // x[p]
                     acc = Complex.sub(acc, Complex.mul(Up, xp));
                 }
                 // divide by diag U[i,i]
-                const diag = A[row][k + i] as ComplexType; // U[i,i]
-                A[row][col] = Complex.rdiv(acc, diag);
+                const diag = A.data[A.offset + row + (k + i) * A.leadingDimension] as ComplexType; // U[i,i]
+                A.data[A.offset + row + col * A.leadingDimension] = Complex.rdiv(acc, diag);
             }
         }
     };
@@ -549,7 +474,7 @@ abstract class LAPACK {
         const P = new MultiArray([n, n]);
         for (let j = 0; j < n; j++) {
             const i = jpvt[j];
-            P.array[i][j] = Complex.one();
+            P.array[MultiArrayStorage.rowColumnIndex(P.dimension, i, j)] = Complex.one();
         }
         MultiArray.setType(P);
         return P;
@@ -575,23 +500,11 @@ abstract class LAPACK {
      * @param jpvt Pivot array encoding the column permutation
      */
     public static readonly lapmt_apply = (A: MultiArray, jpvt: number[]): void => {
-        const m = A.dimension[0];
-        const n = A.dimension[1];
-        if (jpvt.length !== n) {
-            throw new EvalError(`lapmt_apply: jpvt length (${jpvt.length}) must match number of columns (${n}).`);
-        }
-        // Make a copy of original columns
-        const Aold: ComplexType[][] = new Array(m);
-        for (let i = 0; i < m; i++) {
-            Aold[i] = A.array[i].slice() as ComplexType[];
-        }
-        // Apply permutation: A(:, j) = Aold(:, jpvt[j])
-        for (let j = 0; j < n; j++) {
-            const src = jpvt[j];
-            for (let i = 0; i < m; i++) {
-                A.array[i][j] = Aold[i][src];
-            }
-        }
+        const m = A.dimension[0],
+            n = A.dimension[1];
+        if (jpvt.length !== n) throw new EvalError(`lapmt_apply: jpvt length (${jpvt.length}) must match number of columns (${n}).`);
+        const old = A.array.slice();
+        for (let j = 0; j < n; j++) for (let i = 0; i < m; i++) A.array[i + j * m] = old[i + jpvt[j] * m];
         MultiArray.setType(A);
     };
 
@@ -613,12 +526,9 @@ abstract class LAPACK {
      */
     public static readonly dotc_col = (A: MultiArray, col: number, startRow: number): ComplexType => {
         const m = A.dimension[0];
-        if (startRow + 1 >= m) {
-            return Complex.zero();
-        } else {
-            const x = A.array.slice(startRow + 1, m).map((row) => row[col]) as ComplexType[];
-            return BLAS.dotc(x, x);
-        }
+        if (startRow + 1 >= m) return Complex.zero();
+        const x = vectorRef(A.array as ComplexType[], col * m + startRow + 1, m - startRow - 1);
+        return BLAS.dotc(x, x);
     };
 
     /**
@@ -640,26 +550,23 @@ abstract class LAPACK {
      */
     public static readonly dotc_row = (A: MultiArray, row: number, startCol: number): ComplexType => {
         const n = A.dimension[1];
-        if (startCol + 1 >= n) {
-            return Complex.zero();
-        } else {
-            const x = A.array[row].slice(startCol + 1, n) as ComplexType[];
-            return BLAS.dotc(x, x);
-        }
+        if (startCol + 1 >= n) return Complex.zero();
+        const x = vectorRef(A.array as ComplexType[], row + (startCol + 1) * A.dimension[0], n - startCol - 1, A.dimension[0]);
+        return BLAS.dotc(x, x);
     };
 
     public static readonly larfg = (side: 'L' | 'R', A: MultiArray, dim: number, k: number): { tau: ComplexType; v: ComplexType[]; phi: ComplexType; alpha: ComplexType } => {
         const len = dim - k;
         // 1) Extract x as a column vector (always).
         const x: ComplexType[] = new Array(len);
-        x[0] = A.array[k][k] as ComplexType;
+        x[0] = A.array[MultiArrayStorage.rowColumnIndex(A.dimension, k, k)] as ComplexType;
         if (side === 'L') {
             for (let i = 1; i < len; i++) {
-                x[i] = A.array[k + i][k] as ComplexType;
+                x[i] = A.array[MultiArrayStorage.rowColumnIndex(A.dimension, k + i, k)] as ComplexType;
             }
         } else {
             for (let j = 1; j < len; j++) {
-                x[j] = A.array[k][k + j] as ComplexType;
+                x[j] = A.array[MultiArrayStorage.rowColumnIndex(A.dimension, k, k + j)] as ComplexType;
             }
         }
         // 2) x0, phi
@@ -697,15 +604,15 @@ abstract class LAPACK {
 
         // 1) Extract x as a column vector (always)
         const x: ComplexType[] = new Array(len);
-        x[0] = A.array[k][k] as ComplexType;
+        x[0] = A.array[MultiArrayStorage.rowColumnIndex(A.dimension, k, k)] as ComplexType;
 
         if (side === 'L') {
             for (let i = 1; i < len; i++) {
-                x[i] = A.array[k + i][k] as ComplexType;
+                x[i] = A.array[MultiArrayStorage.rowColumnIndex(A.dimension, k + i, k)] as ComplexType;
             }
         } else {
             for (let j = 1; j < len; j++) {
-                x[j] = A.array[k][k + j] as ComplexType;
+                x[j] = A.array[MultiArrayStorage.rowColumnIndex(A.dimension, k, k + j)] as ComplexType;
             }
         }
 
@@ -773,7 +680,7 @@ abstract class LAPACK {
             // sum = vᴴ * A[rowStart:rowStart+colLen-1, j]
             let sum = Complex.zero();
             for (let i = 0; i < vLen; i++) {
-                Complex.mulAndSumTo(sum, Complex.conj(v[i]), A.array[rowStart + i][j] as ComplexType);
+                Complex.mulAndSumTo(sum, Complex.conj(v[i]), A.array[MultiArrayStorage.rowColumnIndex(A.dimension, rowStart + i, j)] as ComplexType);
             }
             // sum = tau * sum
             sum = Complex.mul(tau, sum);
@@ -783,7 +690,10 @@ abstract class LAPACK {
             }
             // A[rowStart+i, j] -= v[i] * sum
             for (let i = 0; i < vLen; i++) {
-                A.array[rowStart + i][j] = Complex.sub(A.array[rowStart + i][j] as ComplexType, Complex.mul(v[i], sum));
+                A.array[MultiArrayStorage.rowColumnIndex(A.dimension, rowStart + i, j)] = Complex.sub(
+                    A.array[MultiArrayStorage.rowColumnIndex(A.dimension, rowStart + i, j)] as ComplexType,
+                    Complex.mul(v[i], sum),
+                );
             }
         }
     };
@@ -835,7 +745,7 @@ abstract class LAPACK {
             for (let j = 0; j < n - j0; j++) {
                 let acc = Complex.zero();
                 for (let i = 0; i < len; i++) {
-                    const cij = C.array[i0 + i][j0 + j] as ComplexType;
+                    const cij = C.array[MultiArrayStorage.rowColumnIndex(C.dimension, i0 + i, j0 + j)] as ComplexType;
                     Complex.mulAndSumTo(acc, Complex.conj(v[i]), cij);
                 }
                 w[j] = acc;
@@ -843,9 +753,9 @@ abstract class LAPACK {
             // C[i,j] -= tau * v[i] * w[j]
             for (let i = 0; i < len; i++) {
                 const vi = v[i];
-                const Ci = C.array[i0 + i];
+                const Ci = MultiArrayStorage.row(C, i0 + i);
                 for (let j = 0; j < n - j0; j++) {
-                    Ci[j0 + j] = Complex.sub(Ci[j0 + j] as ComplexType, Complex.mul(tau, Complex.mul(vi, w[j])));
+                    Ci.data[Ci.offset + (j0 + j) * Ci.increment] = Complex.sub(Ci.data[Ci.offset + (j0 + j) * Ci.increment] as ComplexType, Complex.mul(tau, Complex.mul(vi, w[j])));
                 }
             }
         } else {
@@ -863,9 +773,9 @@ abstract class LAPACK {
             const w: ComplexType[] = new Array(rows);
             for (let i = 0; i < rows; i++) {
                 let acc = Complex.zero();
-                const Ci = C.array[i0 + i];
+                const Ci = MultiArrayStorage.row(C, i0 + i);
                 for (let j = 0; j < len; j++) {
-                    Complex.mulAndSumTo(acc, Ci[j0 + j] as ComplexType, Complex.conj(v[j]));
+                    Complex.mulAndSumTo(acc, Ci.data[Ci.offset + (j0 + j) * Ci.increment] as ComplexType, Complex.conj(v[j]));
                 }
                 w[i] = acc;
             }
@@ -873,9 +783,9 @@ abstract class LAPACK {
             for (let i = 0; i < rows; i++) {
                 const wi = w[i];
                 if (Complex.realIsZero(Complex.abs(wi))) continue;
-                const Ci = C.array[i0 + i];
+                const Ci = MultiArrayStorage.row(C, i0 + i);
                 for (let j = 0; j < len; j++) {
-                    Ci[j0 + j] = Complex.sub(Ci[j0 + j] as ComplexType, Complex.mul(tau, Complex.mul(wi, v[j])));
+                    Ci.data[Ci.offset + (j0 + j) * Ci.increment] = Complex.sub(Ci.data[Ci.offset + (j0 + j) * Ci.increment] as ComplexType, Complex.mul(tau, Complex.mul(wi, v[j])));
                 }
             }
         }
@@ -904,7 +814,7 @@ abstract class LAPACK {
         for (let i = rowStart; i < m; i++) {
             let sum = Complex.zero();
             for (let j = 0; j < n; j++) {
-                sum = Complex.add(sum, Complex.mul(A.array[i][colStart + j] as ComplexType, v[j]));
+                sum = Complex.add(sum, Complex.mul(A.array[MultiArrayStorage.rowColumnIndex(A.dimension, i, colStart + j)] as ComplexType, v[j]));
             }
             w[i - rowStart] = sum;
         }
@@ -914,7 +824,10 @@ abstract class LAPACK {
         for (let i = rowStart; i < m; i++) {
             for (let j = 0; j < n; j++) {
                 const delta = Complex.mul(tauConj, Complex.mul(w[i - rowStart], Complex.conj(v[j])));
-                A.array[i][colStart + j] = Complex.sub(A.array[i][colStart + j] as ComplexType, delta);
+                A.array[MultiArrayStorage.rowColumnIndex(A.dimension, i, colStart + j)] = Complex.sub(
+                    A.array[MultiArrayStorage.rowColumnIndex(A.dimension, i, colStart + j)] as ComplexType,
+                    delta,
+                );
             }
         }
     };
@@ -945,10 +858,10 @@ abstract class LAPACK {
         const bs = Math.max(1, Math.floor(blockSize ?? BLAS.settings.blockSize));
         // Prebuild Vcol as MultiArray (vlen x 1) for gemm usage
         const Vcol = new MultiArray([vlen, 1]);
-        for (let i = 0; i < vlen; i++) Vcol.array[i][0] = v[i];
+        for (let i = 0; i < vlen; i++) Vcol.array[MultiArrayStorage.rowColumnIndex(Vcol.dimension, i, 0)] = v[i];
         // Prebuild Vrow = conj(v)ᵀ as MultiArray (1 x vlen)
         const Vrow = new MultiArray([1, vlen]);
-        for (let i = 0; i < vlen; i++) Vrow.array[0][i] = Complex.conj(v[i]);
+        for (let i = 0; i < vlen; i++) Vrow.array[MultiArrayStorage.rowColumnIndex(Vrow.dimension, 0, i)] = Complex.conj(v[i]);
         // Loop over column blocks
         for (let jj = colStart; jj < n; jj += bs) {
             const jEnd = Math.min(jj + bs, n);
@@ -957,33 +870,43 @@ abstract class LAPACK {
             const Ablock = new MultiArray([vlen, nCols]);
             for (let ii = 0; ii < vlen; ii++) {
                 for (let j = 0; j < nCols; j++) {
-                    Ablock.array[ii][j] = A.array[rowStart + ii][jj + j] as ComplexType;
+                    Ablock.array[MultiArrayStorage.rowColumnIndex(Ablock.dimension, ii, j)] = A.array[MultiArrayStorage.rowColumnIndex(A.dimension, rowStart + ii, jj + j)] as ComplexType;
                 }
             }
             // Compute S = Vrow (1 x vlen) * Ablock (vlen x nCols) -> (1 x nCols)
             const S = new MultiArray([1, nCols]); // store row vector
             // S := Vrow * Ablock
-            BLAS.gemm_block(Vrow.array as ComplexType[][], Ablock.array as ComplexType[][], S.array as ComplexType[][], Complex.one(), Complex.zero(), bs);
+            BLAS.gemm_block(
+                MultiArrayStorage.matrix(Vrow) as MatrixRef<ComplexType>,
+                MultiArrayStorage.matrix(Ablock) as MatrixRef<ComplexType>,
+                MultiArrayStorage.matrix(S) as MatrixRef<ComplexType>,
+                Complex.one(),
+                Complex.zero(),
+                bs,
+            );
             // Scale S by tau: S = tau * S (elementwise)
             for (let j = 0; j < nCols; j++) {
-                S.array[0][j] = Complex.mul(tau, S.array[0][j] as ComplexType);
+                S.array[MultiArrayStorage.rowColumnIndex(S.dimension, 0, j)] = Complex.mul(tau, S.array[MultiArrayStorage.rowColumnIndex(S.dimension, 0, j)] as ComplexType);
             }
             // Update Ablock := Ablock - Vcol * S  (outer product)
             // Vcol is (vlen x 1), S is (1 x nCols)
             for (let ii = 0; ii < vlen; ii++) {
-                const vi = Vcol.array[ii][0] as ComplexType;
+                const vi = Vcol.array[MultiArrayStorage.rowColumnIndex(Vcol.dimension, ii, 0)] as ComplexType;
                 // if vi == 0 skip inner loop
                 if (Complex.realIsZero(Complex.abs(vi))) continue;
                 for (let j = 0; j < nCols; j++) {
                     // Ablock[ii, j] -= vi * S[0, j]
-                    const prod = Complex.mul(vi, S.array[0][j] as ComplexType);
-                    Ablock.array[ii][j] = Complex.sub(Ablock.array[ii][j] as ComplexType, prod);
+                    const prod = Complex.mul(vi, S.array[MultiArrayStorage.rowColumnIndex(S.dimension, 0, j)] as ComplexType);
+                    Ablock.array[MultiArrayStorage.rowColumnIndex(Ablock.dimension, ii, j)] = Complex.sub(
+                        Ablock.array[MultiArrayStorage.rowColumnIndex(Ablock.dimension, ii, j)] as ComplexType,
+                        prod,
+                    );
                 }
             }
             // Write Ablock back into A
             for (let ii = 0; ii < vlen; ii++) {
                 for (let j = 0; j < nCols; j++) {
-                    A.array[rowStart + ii][jj + j] = Ablock.array[ii][j];
+                    A.array[MultiArrayStorage.rowColumnIndex(A.dimension, rowStart + ii, jj + j)] = Ablock.array[MultiArrayStorage.rowColumnIndex(Ablock.dimension, ii, j)];
                 }
             }
         } // jj blocks
@@ -1029,10 +952,10 @@ abstract class LAPACK {
             // Generate the reflector for column k.
             const { tau, v, phi, alpha } = LAPACK.larfg('L', R, m, k);
             // Store alpha at R[k,k].
-            R.array[k][k] = alpha;
+            R.array[MultiArrayStorage.rowColumnIndex(R.dimension, k, k)] = alpha;
             // Store tau * v[1..] using the MATLAB/Octave-compatible layout.
             for (let i = 1; i < v.length; i++) {
-                R.array[k + i][k] = Complex.mul(tau, v[i]);
+                R.array[MultiArrayStorage.rowColumnIndex(R.dimension, k + i, k)] = Complex.mul(tau, v[i]);
             }
             // Apply H = I - tau * v * v^H to the remaining columns.
             if (k + 1 < n) {
@@ -1072,7 +995,7 @@ abstract class LAPACK {
         const colNorms0: ComplexType[] = new Array(n);
         for (let j = 0; j < n; j++) {
             // LAPACK.nrm2(A, startRow, col, m) -> returns numeric norm
-            const norm = BLAS.nrm2(A.array.map((row) => row[j]) as ComplexType[]);
+            const norm = BLAS.nrm2(MatrixStorage.column(MultiArrayStorage.matrix(A) as MatrixRef<ComplexType>, j));
             colNorms[j] = norm;
             colNorms0[j] = norm;
         }
@@ -1091,9 +1014,9 @@ abstract class LAPACK {
             if (maxIdx !== k) {
                 // Swap columns in A (full column swap)
                 for (let i = 0; i < m; i++) {
-                    const tmp = A.array[i][k];
-                    A.array[i][k] = A.array[i][maxIdx];
-                    A.array[i][maxIdx] = tmp;
+                    const tmp = A.array[MultiArrayStorage.rowColumnIndex(A.dimension, i, k)];
+                    A.array[MultiArrayStorage.rowColumnIndex(A.dimension, i, k)] = A.array[MultiArrayStorage.rowColumnIndex(A.dimension, i, maxIdx)];
+                    A.array[MultiArrayStorage.rowColumnIndex(A.dimension, i, maxIdx)] = tmp;
                 }
                 // Swap norms arrays (numbers)
                 const t1 = colNorms[k];
@@ -1112,10 +1035,10 @@ abstract class LAPACK {
             taus[k] = tau;
             phis[k] = phi;
             // Store alpha at A[k,k]
-            A.array[k][k] = alpha;
+            A.array[MultiArrayStorage.rowColumnIndex(A.dimension, k, k)] = alpha;
             // Store reflector vector as tau * v into A[k+1 : m-1, k] (v[0] is implicit 1)
             for (let i = 1; i < v.length; i++) {
-                A.array[k + i][k] = Complex.mul(tau, v[i]);
+                A.array[MultiArrayStorage.rowColumnIndex(A.dimension, k + i, k)] = Complex.mul(tau, v[i]);
             }
             // === Apply reflector to the remaining columns ===
             if (k + 1 < n) {
@@ -1126,7 +1049,7 @@ abstract class LAPACK {
             for (let j = k + 1; j < n; j++) {
                 if (Complex.toBoolean(Complex.eq(colNorms[j], Complex.zero()))) continue;
                 // abs(A[k,j]) as numeric
-                const absAjkNum = Complex.abs(A.array[k][j] as ComplexType);
+                const absAjkNum = Complex.abs(A.array[MultiArrayStorage.rowColumnIndex(A.dimension, k, j)] as ComplexType);
                 const ratio = Complex.rdiv(absAjkNum, colNorms[j]);
                 // numeric update: new_norm = old_norm * sqrt(max(0, 1 - ratio^2))
                 const tmp = Complex.sub(Complex.one(), Complex.mul(ratio, ratio));
@@ -1135,7 +1058,7 @@ abstract class LAPACK {
                 // If norm dropped too much, recompute full norm for robustness
                 if (Complex.toBoolean(Complex.le(colNorms[j], Complex.mul(Complex.onediv2(), colNorms0[j])))) {
                     // recompute norm of column j from row k+1 to m-1
-                    const recomputed = BLAS.nrm2(A.array.slice(k + 1, m).map((row) => row[j]) as ComplexType[]);
+                    const recomputed = BLAS.nrm2(vectorRef(A.array as ComplexType[], j * m + k + 1, m - k - 1));
                     colNorms[j] = recomputed;
                     colNorms0[j] = recomputed;
                 }
@@ -1212,7 +1135,7 @@ abstract class LAPACK {
             // sum |R[i][j]|^2 for i=0..m-1
             let s = Complex.zero();
             for (let i = 0; i < m; i++) {
-                const val = R.array[i][j] as ComplexType;
+                const val = R.array[MultiArrayStorage.rowColumnIndex(R.dimension, i, j)] as ComplexType;
                 const aabs = Complex.abs(val);
                 Complex.mulAndSumTo(s, aabs, aabs);
             }
@@ -1234,9 +1157,9 @@ abstract class LAPACK {
             if (p !== k) {
                 // swap columns in R (all rows)
                 for (let i = 0; i < m; i++) {
-                    const tmp = R.array[i][k];
-                    R.array[i][k] = R.array[i][p];
-                    R.array[i][p] = tmp;
+                    const tmp = R.array[MultiArrayStorage.rowColumnIndex(R.dimension, i, k)];
+                    R.array[MultiArrayStorage.rowColumnIndex(R.dimension, i, k)] = R.array[MultiArrayStorage.rowColumnIndex(R.dimension, i, p)];
+                    R.array[MultiArrayStorage.rowColumnIndex(R.dimension, i, p)] = tmp;
                 }
                 // swap jpvt
                 const tmpj = jpvt[k];
@@ -1253,16 +1176,16 @@ abstract class LAPACK {
             // 3) generate reflector for column k using larfg (operates on R in place)
             const { tau, v, phi, alpha } = LAPACK.larfg('L', R, m, k);
             // 4) store alpha in R[k,k]
-            R.array[k][k] = alpha;
+            R.array[MultiArrayStorage.rowColumnIndex(R.dimension, k, k)] = alpha;
             // 5) store tau * v[1..] in R[k+1.., k] (MATLAB/Octave-style)
             if (!Complex.realIsZero(Complex.abs(tau))) {
                 for (let i = 1; i < v.length; i++) {
-                    R.array[k + i][k] = Complex.mul(tau, v[i]);
+                    R.array[MultiArrayStorage.rowColumnIndex(R.dimension, k + i, k)] = Complex.mul(tau, v[i]);
                 }
             } else {
                 // make sure we don't leave garbage if tau == 0
                 for (let i = 1; i < v.length; i++) {
-                    R.array[k + i][k] = Complex.zero();
+                    R.array[MultiArrayStorage.rowColumnIndex(R.dimension, k + i, k)] = Complex.zero();
                 }
             }
             // 6) apply H = I - tau * v * vᴴ to remaining columns (k+1 .. n-1)
@@ -1283,7 +1206,7 @@ abstract class LAPACK {
                     for (let t = 1; t < vlen_i; t++) v_i[t] = Complex.zero();
                 } else {
                     for (let t = 1; t < vlen_i; t++) {
-                        v_i[t] = Complex.rdiv(R.array[ii + t][ii] as ComplexType, tau_i);
+                        v_i[t] = Complex.rdiv(R.array[MultiArrayStorage.rowColumnIndex(R.dimension, ii + t, ii)] as ComplexType, tau_i);
                     }
                 }
             }
@@ -1291,7 +1214,7 @@ abstract class LAPACK {
             for (let j = k + 1; j < n; j++) {
                 if (Complex.toBoolean(Complex.ne(vn1[j], Complex.zero()))) {
                     // use R[k][j] as the new element that reduced the norm
-                    const rkj = R.array[k][j] as ComplexType;
+                    const rkj = R.array[MultiArrayStorage.rowColumnIndex(R.dimension, k, j)] as ComplexType;
                     const rkjabs = Complex.abs(rkj);
                     const temp = Complex.sub(Complex.one(), Complex.rdiv(Complex.mul(rkjabs, rkjabs), Complex.mul(vn1[j], vn1[j])));
                     const temp2 = Complex.toBoolean(Complex.gt(temp, Complex.zero())) ? Complex.sqrt(temp) : Complex.zero();
@@ -1302,7 +1225,7 @@ abstract class LAPACK {
                         // recompute exact norm from rows k+1..m-1
                         let ssum = Complex.zero();
                         for (let ii = k + 1; ii < m; ii++) {
-                            const val = R.array[ii][j] as ComplexType;
+                            const val = R.array[MultiArrayStorage.rowColumnIndex(R.dimension, ii, j)] as ComplexType;
                             const aabs = Complex.abs(val);
                             Complex.mulAndSumTo(ssum, aabs, aabs);
                         }
@@ -1359,11 +1282,11 @@ abstract class LAPACK {
             taus[k] = tau;
             phis[k] = phi;
             // Store alpha into A[k][k] (L factor)
-            A.array[k][k] = alpha;
+            A.array[MultiArrayStorage.rowColumnIndex(A.dimension, k, k)] = alpha;
             // Store v[1..] into A[k, k+1..], as LAPACK does
             for (let j = 1; j < v.length; j++) {
-                A.array[k][k + j] = v[j];
-                // A.array[k][k + j] = Complex.mul(tau, v[j]);
+                A.array[MultiArrayStorage.rowColumnIndex(A.dimension, k, k + j)] = v[j];
+                // Alternative formula for A(k, k + j): Complex.mul(tau, v[j]).
             }
             // Apply reflector H_k to trailing rows (if needed)
             if (k + 1 < m && !Complex.realIsZero(Complex.abs(tau))) {
@@ -1388,7 +1311,7 @@ abstract class LAPACK {
      * Construct `Q` explicitly from `R` (with MATLAB/Octave-style storage
      * `tau*v` in subdiagonal) and `taus[]` produced by `LAPACK.geqr2`.
      * We reconstruct each `v` from `R` (`v[0]=1`, `v[1..]` from `R[k+1..,k]`) then
-     * apply `Q := Q * Hᴴ` using accumulation. Adapted to row-major
+     * apply `Q := Q * Hᴴ` using accumulation. Adapted to column-major
      * MultiArray and using `LAPACK.larf` for left application.
      *
      * IMPORTANT: loop in reverse order (`kMax-1` downto `0`) applying `H = I - tau * v * vᴴ` to match LAPACK
@@ -1402,7 +1325,7 @@ abstract class LAPACK {
         const n: number = R.dimension[1];
         const kMax = Math.min(m, n);
         const Q = new MultiArray([m, m]);
-        Q.array = LAPACK.eye(m, m);
+        MultiArrayStorage.assignMatrix(Q, LAPACK.eye(m, m));
         // Apply H_{kMax-1}, ..., H_0 to Q (left multiplication). k is reflector index.
         for (let k = kMax - 1; k >= 0; k--) {
             // Reconstruct v from R: v[0]=1, v[i]=R[k+i,k]
@@ -1415,8 +1338,8 @@ abstract class LAPACK {
             } else {
                 // Reconstruct v from the tau * v storage.
                 for (let i = 1; i < vlen; i++) {
-                    // R.array[k + i][k] is equals tau * v[i]
-                    v[i] = Complex.rdiv(R.array[k + i][k] as ComplexType, tau);
+                    // R(k + i, k) equals tau * v[i].
+                    v[i] = Complex.rdiv(R.array[MultiArrayStorage.rowColumnIndex(R.dimension, k + i, k)] as ComplexType, tau);
                 }
             }
             // apply H = I - tau * v * vᴴ to Q (rows k..m-1, all columns)
@@ -1450,7 +1373,7 @@ abstract class LAPACK {
         const kMax = taus.length;
         // Q = I
         const Q = new MultiArray([n, n]);
-        Q.array = LAPACK.eye(n, n);
+        MultiArrayStorage.assignMatrix(Q, LAPACK.eye(n, n));
         // reverse order (essential)
         for (let k = kMax - 1; k >= 0; k--) {
             const tau = taus[k];
@@ -1459,8 +1382,8 @@ abstract class LAPACK {
             const v: ComplexType[] = new Array(vlen);
             v[0] = Complex.one();
             for (let j = 1; j < vlen; j++) {
-                v[j] = L.array[k][k + j] as ComplexType;
-                // v[j] = Complex.rdiv(L.array[k][k + j] as ComplexType, tau);
+                v[j] = L.array[MultiArrayStorage.rowColumnIndex(L.dimension, k, k + j)] as ComplexType;
+                // Alternative reconstruction: v[j] = L(k, k + j) / tau.
             }
             LAPACK.larf('R', Q, v, tau, 0, k);
         }
@@ -1470,7 +1393,7 @@ abstract class LAPACK {
 
     /**
      * Unblocked LU factorization (panel) - modifies A in place.
-     * A is m x n stored as ComplexType[][] (row-major physical layout).
+     * A is m x n stored as MatrixRef<ComplexType> (column-major layout).
      * Performs LU on A[k..m-1, k..n-1] and writes pivots into piv starting at offset k.
      * Returns number of pivots performed (panel width) or info.
      *
@@ -1478,23 +1401,23 @@ abstract class LAPACK {
      *
      * This routine will update A in-place (compact LU) and fill piv[k..k+panelWidth-1] (global, zero-based).
      *
-     * @param A ComplexType[][] (m x n) (modified in-place)
+     * @param A MatrixRef<ComplexType> (m x n) (modified in-place)
      * @param k starting column/row index for panel
      * @param panelWidth number of columns to factor (<= min(m-k, n-k))
      * @param piv number[] global pivot array, receives zero-based pivot row indices, length >= min(m,n)
      * @param swapsObj { swaps: number }  (accumulates swaps)
      * @param infoObj { info: number } (LAPACK-style 1-based info)
      */
-    public static readonly getf2 = (A: ComplexType[][], k: number, panelWidth: number, piv: number[], swapsObj?: { swaps: number }, infoObj?: { info: number }): void => {
-        const dim = [A.length, A[0].length];
+    public static readonly getf2 = (A: MatrixRef<ComplexType>, k: number, panelWidth: number, piv: number[], swapsObj?: { swaps: number }, infoObj?: { info: number }): void => {
+        const dim = [A.rows, MatrixStorage.requiredColumns(A)];
         const [m, n] = dim;
         const end = Math.min(k + panelWidth, Math.min(m, n));
         for (let i = k; i < end; i++) {
             // 1) find pivot in column i (rows i..m-1)
             let maxIdx = i;
-            let maxVal = Complex.abs(A[i][i] as ComplexType);
+            let maxVal = Complex.abs(A.data[A.offset + i + i * A.leadingDimension] as ComplexType);
             for (let r = i + 1; r < m; r++) {
-                const val = Complex.abs(A[r][i] as ComplexType);
+                const val = Complex.abs(A.data[A.offset + r + i * A.leadingDimension] as ComplexType);
                 if (Complex.toBoolean(Complex.gt(val, maxVal))) {
                     maxVal = val;
                     maxIdx = r;
@@ -1503,28 +1426,28 @@ abstract class LAPACK {
             piv[i] = maxIdx;
             // 2) swap rows i and maxIdx in A if needed (full row swap)
             if (maxIdx !== i) {
-                LAPACK.laswp_rows(A, dim, i, maxIdx);
+                MatrixStorage.swapRows(A, i, maxIdx);
                 if (typeof swapsObj !== 'undefined') swapsObj.swaps++;
             }
             // 3) check singularity. If pivot is zero, skip multipliers
-            const pivot = A[i][i] as ComplexType;
+            const pivot = A.data[A.offset + i + i * A.leadingDimension] as ComplexType;
             if (Complex.toBoolean(Complex.eq(Complex.abs(pivot), Complex.zero()))) {
                 if (typeof infoObj !== 'undefined') if (infoObj.info === 0) infoObj.info = i + 1; // LAPACK-style info (1-based)
                 continue;
             }
             // 4) compute multipliers and store in column i below diagonal
             for (let r = i + 1; r < m; r++) {
-                A[r][i] = Complex.rdiv(A[r][i] as ComplexType, pivot);
+                A.data[A.offset + r + i * A.leadingDimension] = Complex.rdiv(A.data[A.offset + r + i * A.leadingDimension] as ComplexType, pivot);
             }
             // 5) rank-1 update on trailing submatrix A[i+1:m-1, i+1:n-1] (columns i+1..n-1)
             for (let r = i + 1; r < m; r++) {
-                const lir = A[r][i] as ComplexType; // multiplier L(r,i)
+                const lir = A.data[A.offset + r + i * A.leadingDimension] as ComplexType; // multiplier L(r,i)
                 if (Complex.toBoolean(Complex.eq(Complex.abs(lir), Complex.zero()))) continue;
-                const rowR = A[r] as ComplexType[];
-                const rowI = A[i] as ComplexType[];
+                const rowR = MatrixStorage.row(A, r) as VectorRef<ComplexType>;
+                const rowI = MatrixStorage.row(A, i) as VectorRef<ComplexType>;
                 for (let c = i + 1; c < n; c++) {
                     // A[r][c] -= L(r,i) * A[i][c]
-                    rowR[c] = Complex.sub(rowR[c], Complex.mul(lir, rowI[c]));
+                    rowR.data[rowR.offset + c * rowR.increment] = Complex.sub(rowR.data[rowR.offset + c * rowR.increment], Complex.mul(lir, rowI.data[rowI.offset + c * rowI.increment]));
                 }
             }
         }
@@ -1536,9 +1459,9 @@ abstract class LAPACK {
      * @param A
      * @returns { LU: MultiArray (same reference as input A, modified), piv: number[], swaps: number }
      */
-    public static readonly getrf = (A: ComplexType[][], blockSize?: number): { LU: ComplexType[][]; piv: number[]; swaps: number; info: number } => {
-        const m = A.length;
-        const n = A[0].length;
+    public static readonly getrf = (A: MatrixRef<ComplexType>, blockSize?: number): { LU: MatrixRef<ComplexType>; piv: number[]; swaps: number; info: number } => {
+        const m = A.rows;
+        const n = MatrixStorage.requiredColumns(A);
         const minmn = Math.min(m, n);
         const piv: number[] = new Array(minmn);
         for (let i = 0; i < minmn; i++) piv[i] = i;
@@ -1557,9 +1480,9 @@ abstract class LAPACK {
                 if (pi !== i && k > 0) {
                     // swap rows in columns 0..k-1 (previous part)
                     for (let col = 0; col < k; col++) {
-                        const tmp = A[i][col];
-                        A[i][col] = A[pi][col];
-                        A[pi][col] = tmp;
+                        const tmp = A.data[A.offset + i + col * A.leadingDimension];
+                        A.data[A.offset + i + col * A.leadingDimension] = A.data[A.offset + pi + col * A.leadingDimension];
+                        A.data[A.offset + pi + col * A.leadingDimension] = tmp;
                     }
                 }
             }
@@ -1575,57 +1498,10 @@ abstract class LAPACK {
                 // A12: A[k:k+kb-1, k+kb:n-1]  (U12)
                 // A21: A[k+kb:m-1, k:k+kb-1]  (L21)
                 // A22: A[k+kb:m-1, k+kb:n-1]  (trailing submatrix)
-                const Aarray = A; // physical rows
-                // Create raw pointers for BLAS gemm: we need A21 (rows m-k-kb x kb), A12 (kb x colsU), and A22 (rowsL x colsU)
-                // Build A21_raw: rowsL x kb (as ComplexType[][])
-                const A21_raw: ComplexType[][] = [];
-                for (let i = 0; i < rowsL; i++) {
-                    const physRow = k + kb + i;
-                    // slice columns k..k+kb-1
-                    const rowSlice = new Array(kb);
-                    for (let j = 0; j < kb; j++) rowSlice[j] = Aarray[physRow][k + j];
-                    A21_raw.push(rowSlice);
-                }
-                // Build A12_raw: kb x colsU
-                const A12_raw: ComplexType[][] = [];
-                for (let i = 0; i < kb; i++) {
-                    const physRow = k + i;
-                    const rowSlice = new Array(colsU);
-                    for (let j = 0; j < colsU; j++) rowSlice[j] = Aarray[physRow][k + kb + j];
-                    A12_raw.push(rowSlice);
-                }
-                // Build A22_raw: rowsL x colsU (will be updated in place)
-                const A22_raw: ComplexType[][] = [];
-                for (let i = 0; i < rowsL; i++) {
-                    const physRow = k + kb + i;
-                    const rowSlice = new Array(colsU);
-                    for (let j = 0; j < colsU; j++) rowSlice[j] = Aarray[physRow][k + kb + j];
-                    A22_raw.push(rowSlice);
-                }
-                // A22 := A22 - A21 * A12  (matrix multiply)
-                // Use BLAS.gemm with alpha = -1, alpha = 1
-                BLAS.gemm(Complex.neg(Complex.one()), A21_raw, rowsL, kb, A12_raw, colsU, Complex.one(), A22_raw);
-                // Write back A22_raw into A.array
-                for (let i = 0; i < rowsL; i++) {
-                    const physRow = k + kb + i;
-                    for (let j = 0; j < colsU; j++) {
-                        Aarray[physRow][k + kb + j] = A22_raw[i][j];
-                    }
-                }
-                // Write back A12_raw into A.array (U12 may have been used but not modified by gemm)
-                for (let i = 0; i < kb; i++) {
-                    const physRow = k + i;
-                    for (let j = 0; j < colsU; j++) {
-                        Aarray[physRow][k + kb + j] = A12_raw[i][j];
-                    }
-                }
-                // Write back A21_raw into A.array (L21 multipliers were not changed by gemm)
-                for (let i = 0; i < rowsL; i++) {
-                    const physRow = k + kb + i;
-                    for (let j = 0; j < kb; j++) {
-                        Aarray[physRow][k + j] = A21_raw[i][j];
-                    }
-                }
+                const A21 = MatrixStorage.submatrix(A, k + kb, k, rowsL, kb);
+                const A12 = MatrixStorage.submatrix(A, k, k + kb, kb, colsU);
+                const A22 = MatrixStorage.submatrix(A, k + kb, k + kb, rowsL, colsU);
+                BLAS.gemm(Complex.neg(Complex.one()), A21, A12, Complex.one(), A22);
             }
         }
         return { LU: A, piv, swaps: swapsObj.swaps, info: infoObj.info };
@@ -1637,9 +1513,9 @@ abstract class LAPACK {
      * @param A
      * @returns Object { LU: A, piv, info, swaps }
      */
-    public static readonly getrf_blocked = (A: ComplexType[][], blockSize?: number): { LU: ComplexType[][]; piv: number[]; swaps: number; info: number } => {
-        const m = A.length;
-        const n = A[0].length;
+    public static readonly getrf_blocked = (A: MatrixRef<ComplexType>, blockSize?: number): { LU: MatrixRef<ComplexType>; piv: number[]; swaps: number; info: number } => {
+        const m = A.rows;
+        const n = MatrixStorage.requiredColumns(A);
         const minmn = Math.min(m, n);
         const piv: number[] = new Array(minmn);
         for (let i = 0; i < minmn; i++) piv[i] = i;
@@ -1675,9 +1551,9 @@ abstract class LAPACK {
      * @param kb
      * @param blockSizeInner
      */
-    public static readonly gemm_blocked = (A: ComplexType[][], k: number, kb: number, blockSizeInner: number = 64): void => {
-        const m = A.length;
-        const n = A[0].length;
+    public static readonly gemm_blocked = (A: MatrixRef<ComplexType>, k: number, kb: number, blockSizeInner: number = 64): void => {
+        const m = A.rows;
+        const n = MatrixStorage.requiredColumns(A);
         const rowA22 = k + kb;
         const colA22 = k + kb;
         const rowsL = m - (k + kb);
@@ -1693,17 +1569,17 @@ abstract class LAPACK {
                 // compute block (ii:iend-1 , jj:jend-1)
                 for (let i = ii; i < iend; i++) {
                     const physRow = rowA22 + i;
-                    const rowPhys = A[physRow];
+                    const rowPhys = MatrixStorage.row(A, physRow);
                     for (let j = jj; j < jend; j++) {
                         // compute sum_{p=0..K-1} A21[i,p] * A12[p,j]
                         let sum = Complex.zero();
                         for (let p = 0; p < K; p++) {
-                            const a21 = A[rowA22 + i][k + p] as ComplexType; // A21[i,p]
-                            const a12 = A[k + p][colA22 + j] as ComplexType; // A12[p,j]
+                            const a21 = A.data[A.offset + (rowA22 + i) + (k + p) * A.leadingDimension] as ComplexType; // A21[i,p]
+                            const a12 = A.data[A.offset + (k + p) + (colA22 + j) * A.leadingDimension] as ComplexType; // A12[p,j]
                             sum = Complex.add(sum, Complex.mul(a21, a12));
                         }
                         // A22[i,j] := A22[i,j] - sum
-                        rowPhys[colA22 + j] = Complex.sub(rowPhys[colA22 + j] as ComplexType, sum);
+                        rowPhys.data[rowPhys.offset + (colA22 + j) * rowPhys.increment] = Complex.sub(rowPhys.data[rowPhys.offset + (colA22 + j) * rowPhys.increment] as ComplexType, sum);
                     }
                 }
             }
@@ -1713,49 +1589,47 @@ abstract class LAPACK {
     /**
      * Solve systems A X = B given LU factorization in-place and pivots.
      * This follows LAPACK GETRS semantics (no transpose).
-     * @param LU ComplexType[][] containing LU as returned by getrf
+     * @param LU MatrixRef<ComplexType> containing LU as returned by getrf
      * @param piv pivot vector (zero-based) length = min(m,n)
-     * @param B ComplexType[][] of size m x nrhs (modified in place)
-     * @returns new ComplexType[][] (`B`) with solution
+     * @param B MatrixRef<ComplexType> of size m x nrhs (copied)
+     * @returns new MatrixRef<ComplexType> (`B`) with solution
      */
-    public static readonly getrs = (LU: ComplexType[][], piv: number[], B: ComplexType[][]): ComplexType[][] => {
-        const m = LU.length;
-        const n = LU[0].length;
-        const nrhs = B[0].length ?? 1;
+    public static readonly getrs = (LU: MatrixRef<ComplexType>, piv: number[], B: MatrixRef<ComplexType>): MatrixRef<ComplexType> => {
+        const m = LU.rows;
+        const n = MatrixStorage.requiredColumns(LU);
+        const nrhs = MatrixStorage.requiredColumns(B) ?? 1;
         // Make a copy of B (we don't want to modify user's B unless intended)
-        const X = BLAS.copy(B) as ComplexType[][];
+        const X = BLAS.copy(B) as MatrixRef<ComplexType>;
         // 1) Apply row permutations to RHS: B' = P * B
         // piv[k] gives row swapped into position k
         for (let k = 0; k < piv.length; k++) {
             const pk = piv[k];
             if (pk !== k) {
                 // swap rows k and pk in X
-                const tmp = X[k];
-                X[k] = X[pk];
-                X[pk] = tmp;
+                MatrixStorage.swapRows(X, k, pk);
             }
         }
         // 2) Solve L * y = B'  (forward substitution), L has 1's on diagonal and multipliers in strictly lower part
         for (let j = 0; j < nrhs; j++) {
             for (let i = 0; i < m; i++) {
-                let sum = X[i][j];
+                let sum = X.data[X.offset + i + j * X.leadingDimension];
                 for (let p = 0; p < i && p < n; p++) {
-                    sum = Complex.sub(sum, Complex.mul(LU[i][p], X[p][j]));
+                    sum = Complex.sub(sum, Complex.mul(LU.data[LU.offset + i + p * LU.leadingDimension], X.data[X.offset + p + j * X.leadingDimension]));
                 }
                 // For L diagonal, divide by 1 (skip)
-                X[i][j] = sum;
+                X.data[X.offset + i + j * X.leadingDimension] = sum;
             }
         }
         // 3) Solve U * x = y (back substitution). U is upper triangular (n columns)
         for (let j = 0; j < nrhs; j++) {
             for (let i = Math.min(n, m) - 1; i >= 0; i--) {
-                let sum = X[i][j];
+                let sum = X.data[X.offset + i + j * X.leadingDimension];
                 for (let p = i + 1; p < n; p++) {
-                    sum = Complex.sub(sum, Complex.mul(LU[i][p], X[p][j]));
+                    sum = Complex.sub(sum, Complex.mul(LU.data[LU.offset + i + p * LU.leadingDimension], X.data[X.offset + p + j * X.leadingDimension]));
                 }
-                const diag = LU[i][i];
+                const diag = LU.data[LU.offset + i + i * LU.leadingDimension];
                 // divide by diag (may be zero => Inf/NaN propagate as intended)
-                X[i][j] = Complex.rdiv(sum, diag);
+                X.data[X.offset + i + j * X.leadingDimension] = Complex.rdiv(sum, diag);
             }
         }
         return X;
@@ -1765,14 +1639,14 @@ abstract class LAPACK {
      * Solve linear system A X = B using LU factorization with partial pivoting.
      * LAPACK-style GESV.
      *
-     * @param A ComplexType[][] (m x n), not modified
-     * @param B ComplexType[][] (m x nrhs)
+     * @param A MatrixRef<ComplexType> (m x n), not modified
+     * @param B MatrixRef<ComplexType> (m x nrhs)
      * @returns { X, info }
      */
-    public static readonly gesv = (A: ComplexType[][], B: ComplexType[][]): { X: ComplexType[][]; info: number } => {
+    public static readonly gesv = (A: MatrixRef<ComplexType>, B: MatrixRef<ComplexType>): { X: MatrixRef<ComplexType>; info: number } => {
         /* Defensive copies (GESV does not overwrite user inputs) */
-        const Awork = BLAS.copy(A) as ComplexType[][];
-        const Bwork = BLAS.copy(B) as ComplexType[][];
+        const Awork = BLAS.copy(A) as MatrixRef<ComplexType>;
+        const Bwork = BLAS.copy(B) as MatrixRef<ComplexType>;
         /* 1) LU factorization */
         const { LU, piv, info } = LAPACK.getrf(Awork);
         if (info !== 0) {
@@ -1795,10 +1669,10 @@ abstract class LAPACK {
      * MATLAB equivalent:
      *     X = A \\ B   (A Hermitian positive definite)
      */
-    public static readonly posv = (A: ComplexType[][], B: ComplexType[][]): ComplexType[][] => {
+    public static readonly posv = (A: MatrixRef<ComplexType>, B: MatrixRef<ComplexType>): MatrixRef<ComplexType> => {
         // Defensive copies (LAPACK semantics allow overwrite)
-        const Awork = BLAS.copy(A) as ComplexType[][];
-        const Bwork = BLAS.copy(B) as ComplexType[][];
+        const Awork = BLAS.copy(A) as MatrixRef<ComplexType>;
+        const Bwork = BLAS.copy(B) as MatrixRef<ComplexType>;
         // LU factorization (temporary fallback)
         const { LU, piv, info } = LAPACK.getrf(Awork);
         if (info !== 0) {
@@ -1829,56 +1703,68 @@ abstract class LAPACK {
         if (uplo === 'lower') {
             for (let j = 0; j < n; j++) {
                 // diagonal
-                let sum = Complex.realToNumber(L.array[j][j] as ComplexType);
+                let sum = Complex.realToNumber(L.array[MultiArrayStorage.rowColumnIndex(L.dimension, j, j)] as ComplexType);
                 for (let k = 0; k < j; k++) {
-                    const lkj = L.array[j][k] as ComplexType;
+                    const lkj = L.array[MultiArrayStorage.rowColumnIndex(L.dimension, j, k)] as ComplexType;
                     sum -= Complex.realToNumber(Complex.mul(lkj, Complex.conj(lkj)));
                 }
                 if (sum <= 0) throw new Error('LAPACK.potrf: matrix is not positive definite');
-                L.array[j][j] = Complex.create(Math.sqrt(sum));
+                L.array[MultiArrayStorage.rowColumnIndex(L.dimension, j, j)] = Complex.create(Math.sqrt(sum));
 
                 // off-diagonal
                 for (let i = j + 1; i < n; i++) {
-                    let s = L.array[i][j] as ComplexType;
+                    let s = L.array[MultiArrayStorage.rowColumnIndex(L.dimension, i, j)] as ComplexType;
                     for (let k = 0; k < j; k++) {
-                        s = Complex.sub(s, Complex.mul(L.array[i][k] as ComplexType, Complex.conj(L.array[j][k] as ComplexType)));
+                        s = Complex.sub(
+                            s,
+                            Complex.mul(
+                                L.array[MultiArrayStorage.rowColumnIndex(L.dimension, i, k)] as ComplexType,
+                                Complex.conj(L.array[MultiArrayStorage.rowColumnIndex(L.dimension, j, k)] as ComplexType),
+                            ),
+                        );
                     }
-                    L.array[i][j] = Complex.rdiv(s, L.array[j][j] as ComplexType);
+                    L.array[MultiArrayStorage.rowColumnIndex(L.dimension, i, j)] = Complex.rdiv(s, L.array[MultiArrayStorage.rowColumnIndex(L.dimension, j, j)] as ComplexType);
                 }
             }
 
             // zero upper triangle
             for (let i = 0; i < n; i++) {
                 for (let j = i + 1; j < n; j++) {
-                    L.array[i][j] = Complex.zero();
+                    L.array[MultiArrayStorage.rowColumnIndex(L.dimension, i, j)] = Complex.zero();
                 }
             }
         } else {
             // uplo === 'upper'
             for (let j = 0; j < n; j++) {
                 // diagonal
-                let sum = Complex.realToNumber(L.array[j][j] as ComplexType);
+                let sum = Complex.realToNumber(L.array[MultiArrayStorage.rowColumnIndex(L.dimension, j, j)] as ComplexType);
                 for (let k = 0; k < j; k++) {
-                    const ukj = L.array[k][j] as ComplexType;
+                    const ukj = L.array[MultiArrayStorage.rowColumnIndex(L.dimension, k, j)] as ComplexType;
                     sum -= Complex.realToNumber(Complex.mul(ukj, Complex.conj(ukj)));
                 }
                 if (sum <= 0) throw new Error('LAPACK.potrf: matrix is not positive definite');
-                L.array[j][j] = Complex.create(Math.sqrt(sum));
+                L.array[MultiArrayStorage.rowColumnIndex(L.dimension, j, j)] = Complex.create(Math.sqrt(sum));
 
                 // off-diagonal
                 for (let i = j + 1; i < n; i++) {
-                    let s = L.array[j][i] as ComplexType;
+                    let s = L.array[MultiArrayStorage.rowColumnIndex(L.dimension, j, i)] as ComplexType;
                     for (let k = 0; k < j; k++) {
-                        s = Complex.sub(s, Complex.mul(Complex.conj(L.array[k][j] as ComplexType), L.array[k][i] as ComplexType));
+                        s = Complex.sub(
+                            s,
+                            Complex.mul(
+                                Complex.conj(L.array[MultiArrayStorage.rowColumnIndex(L.dimension, k, j)] as ComplexType),
+                                L.array[MultiArrayStorage.rowColumnIndex(L.dimension, k, i)] as ComplexType,
+                            ),
+                        );
                     }
-                    L.array[j][i] = Complex.rdiv(s, L.array[j][j] as ComplexType);
+                    L.array[MultiArrayStorage.rowColumnIndex(L.dimension, j, i)] = Complex.rdiv(s, L.array[MultiArrayStorage.rowColumnIndex(L.dimension, j, j)] as ComplexType);
                 }
             }
 
             // zero lower triangle
             for (let i = 1; i < n; i++) {
                 for (let j = 0; j < i; j++) {
-                    L.array[i][j] = Complex.zero();
+                    L.array[MultiArrayStorage.rowColumnIndex(L.dimension, i, j)] = Complex.zero();
                 }
             }
         }
@@ -1898,10 +1784,10 @@ abstract class LAPACK {
      * MATLAB equivalent:
      *     X = A \\ B   (A symmetric or Hermitian, indefinite allowed)
      */
-    public static readonly sysv = (A: ComplexType[][], B: ComplexType[][]): ComplexType[][] => {
+    public static readonly sysv = (A: MatrixRef<ComplexType>, B: MatrixRef<ComplexType>): MatrixRef<ComplexType> => {
         // Defensive copies
-        const Awork = BLAS.copy(A) as ComplexType[][];
-        const Bwork = BLAS.copy(B) as ComplexType[][];
+        const Awork = BLAS.copy(A) as MatrixRef<ComplexType>;
+        const Bwork = BLAS.copy(B) as MatrixRef<ComplexType>;
         // General LU fallback
         const { LU, piv, info } = LAPACK.getrf(Awork);
         if (info !== 0) {
@@ -1931,27 +1817,27 @@ abstract class LAPACK {
         let info: number;
         let solver: 'posv' | 'sysv' | 'gesv';
         // --- Hermitian path ---
-        if (LAPACK.is_hermitian(A.array as ComplexType[][])) {
+        if (LAPACK.is_hermitian(MultiArrayStorage.matrix(A) as MatrixRef<ComplexType>)) {
             // --- Positive definite ---
-            if (LAPACK.is_positive_definite(A.array as ComplexType[][])) {
-                const posvResult = LAPACK.posv(A.array as ComplexType[][], B.array as ComplexType[][]);
-                X = new MultiArray([posvResult.length, posvResult[0].length]);
-                X.array = posvResult;
+            if (LAPACK.is_positive_definite(MultiArrayStorage.matrix(A) as MatrixRef<ComplexType>)) {
+                const posvResult = LAPACK.posv(MultiArrayStorage.matrix(A) as MatrixRef<ComplexType>, MultiArrayStorage.matrix(B) as MatrixRef<ComplexType>);
+                X = new MultiArray([posvResult.rows, MatrixStorage.requiredColumns(posvResult)]);
+                MultiArrayStorage.assignMatrix(X, posvResult);
                 info = 0;
                 solver = 'posv';
             } else {
                 // --- Hermitian but indefinite ---
-                const sysvResult = LAPACK.sysv(A.array as ComplexType[][], B.array as ComplexType[][]);
-                X = new MultiArray([sysvResult.length, sysvResult[0].length]);
-                X.array = sysvResult;
+                const sysvResult = LAPACK.sysv(MultiArrayStorage.matrix(A) as MatrixRef<ComplexType>, MultiArrayStorage.matrix(B) as MatrixRef<ComplexType>);
+                X = new MultiArray([sysvResult.rows, MatrixStorage.requiredColumns(sysvResult)]);
+                MultiArrayStorage.assignMatrix(X, sysvResult);
                 info = 0;
                 solver = 'sysv';
             }
         } else {
             // --- General matrix ---
-            const gesvResult = LAPACK.gesv(A.array as ComplexType[][], B.array as ComplexType[][]);
-            X = new MultiArray([gesvResult.X.length, gesvResult.X[0].length]);
-            X.array = gesvResult.X;
+            const gesvResult = LAPACK.gesv(MultiArrayStorage.matrix(A) as MatrixRef<ComplexType>, MultiArrayStorage.matrix(B) as MatrixRef<ComplexType>);
+            X = new MultiArray([gesvResult.X.rows, MatrixStorage.requiredColumns(gesvResult.X)]);
+            MultiArrayStorage.assignMatrix(X, gesvResult.X);
             info = gesvResult.info;
             solver = 'gesv';
         }
@@ -2050,7 +1936,7 @@ abstract class LAPACK {
             const m = n - k - 1;
             const x: ComplexType[] = new Array(m);
             for (let i = 0; i < m; i++) {
-                x[i] = Complex.copy(A.array[k + 1 + i][k] as ComplexType);
+                x[i] = Complex.copy(A.array[MultiArrayStorage.rowColumnIndex(A.dimension, k + 1 + i, k)] as ComplexType);
             }
 
             /*
@@ -2069,9 +1955,9 @@ abstract class LAPACK {
              * A[k+1, k] = alpha
              * A[k+2:n-1, k] = v[1:]
              */
-            A.array[k + 1][k] = alpha;
+            A.array[MultiArrayStorage.rowColumnIndex(A.dimension, k + 1, k)] = alpha;
             for (let i = 1; i < m; i++) {
-                A.array[k + 1 + i][k] = v[i];
+                A.array[MultiArrayStorage.rowColumnIndex(A.dimension, k + 1 + i, k)] = v[i];
             }
 
             if (!Complex.realIsZero(Complex.abs(tau))) {
@@ -2093,11 +1979,11 @@ abstract class LAPACK {
             }
 
             // Diagonal element
-            diag[k] = Complex.copy(A.array[k][k] as ComplexType);
+            diag[k] = Complex.copy(A.array[MultiArrayStorage.rowColumnIndex(A.dimension, k, k)] as ComplexType);
         }
 
         // Last diagonal element
-        diag[n - 1] = Complex.copy(A.array[n - 1][n - 1] as ComplexType);
+        diag[n - 1] = Complex.copy(A.array[MultiArrayStorage.rowColumnIndex(A.dimension, n - 1, n - 1)] as ComplexType);
 
         return { diag, offdiag, taus };
     };
@@ -2125,7 +2011,7 @@ abstract class LAPACK {
         for (let i = 0; i < colLen; i++) {
             let sum = Complex.zero();
             for (let j = 0; j < colLen; j++) {
-                Complex.mulAndSumTo(sum, A.array[rowStart + i][colStart + j] as ComplexType, v[j]);
+                Complex.mulAndSumTo(sum, A.array[MultiArrayStorage.rowColumnIndex(A.dimension, rowStart + i, colStart + j)] as ComplexType, v[j]);
             }
             w[i] = Complex.mul(tau, sum);
         }
@@ -2146,9 +2032,9 @@ abstract class LAPACK {
                 const update = Complex.add(Complex.mul(v[i], Complex.conj(w[j])), Complex.mul(w[i], Complex.conj(v[j])));
                 const Ai = rowStart + i;
                 const Aj = colStart + j;
-                A.array[Ai][Aj] = Complex.sub(A.array[Ai][Aj] as ComplexType, update);
+                A.array[MultiArrayStorage.rowColumnIndex(A.dimension, Ai, Aj)] = Complex.sub(A.array[MultiArrayStorage.rowColumnIndex(A.dimension, Ai, Aj)] as ComplexType, update);
                 if (i !== j) {
-                    A.array[Aj][Ai] = Complex.conj(A.array[Ai][Aj] as ComplexType);
+                    A.array[MultiArrayStorage.rowColumnIndex(A.dimension, Aj, Ai)] = Complex.conj(A.array[MultiArrayStorage.rowColumnIndex(A.dimension, Ai, Aj)] as ComplexType);
                 }
             }
         }
@@ -2180,7 +2066,7 @@ abstract class LAPACK {
 
         // Q ← I
         const Q = new MultiArray([n, n]);
-        Q.array = LAPACK.eye([n, n]);
+        MultiArrayStorage.assignMatrix(Q, LAPACK.eye([n, n]));
 
         // Apply reflectors in reverse order:
         // Q ← H₀ H₁ ... Hₙ₋₂
@@ -2198,7 +2084,7 @@ abstract class LAPACK {
             const v: ComplexType[] = new Array(m);
             v[0] = Complex.one();
             for (let i = 1; i < m; i++) {
-                v[i] = Complex.copy(A.array[k + 1 + i][k] as ComplexType);
+                v[i] = Complex.copy(A.array[MultiArrayStorage.rowColumnIndex(A.dimension, k + 1 + i, k)] as ComplexType);
             }
 
             /*
@@ -2212,7 +2098,7 @@ abstract class LAPACK {
             for (let j = 0; j < n; j++) {
                 let sum = Complex.zero();
                 for (let i = 0; i < m; i++) {
-                    Complex.mulAndSumTo(sum, Complex.conj(v[i]), Q.array[k + 1 + i][j] as ComplexType);
+                    Complex.mulAndSumTo(sum, Complex.conj(v[i]), Q.array[MultiArrayStorage.rowColumnIndex(Q.dimension, k + 1 + i, j)] as ComplexType);
                 }
                 w[j] = sum;
             }
@@ -2221,7 +2107,10 @@ abstract class LAPACK {
             for (let i = 0; i < m; i++) {
                 const scale = Complex.mul(tau, v[i]);
                 for (let j = 0; j < n; j++) {
-                    Q.array[k + 1 + i][j] = Complex.sub(Q.array[k + 1 + i][j] as ComplexType, Complex.mul(scale, w[j]));
+                    Q.array[MultiArrayStorage.rowColumnIndex(Q.dimension, k + 1 + i, j)] = Complex.sub(
+                        Q.array[MultiArrayStorage.rowColumnIndex(Q.dimension, k + 1 + i, j)] as ComplexType,
+                        Complex.mul(scale, w[j]),
+                    );
                 }
             }
         }
@@ -2255,7 +2144,7 @@ abstract class LAPACK {
         const TAU: ComplexType[] = new Array(n);
         if (n === 0) return { diag: D, offdiag: E, taus: TAU };
         if (n === 1) {
-            D[0] = A.array[0][0] as ComplexType;
+            D[0] = A.array[MultiArrayStorage.rowColumnIndex(A.dimension, 0, 0)] as ComplexType;
             E[0] = Complex.zero();
             TAU[0] = Complex.zero();
             return { diag: D, offdiag: E, taus: TAU };
@@ -2264,38 +2153,44 @@ abstract class LAPACK {
         for (let k0 = 0; k0 < n - 1; k0 += block) {
             const kb = Math.min(block, n - 1 - k0);
             // Allocate panel matrices
-            const V: ComplexType[][] = new Array(n - k0 - 1);
-            const W: ComplexType[][] = new Array(n - k0 - 1);
+            const V: MatrixRef<ComplexType> = MatrixStorage.create<ComplexType>(n - k0 - 1, kb);
+            const W: MatrixRef<ComplexType> = MatrixStorage.create<ComplexType>(n - k0 - 1, kb);
             for (let i = 0; i < n - k0 - 1; i++) {
-                V[i] = new Array(kb).fill(Complex.zero());
-                W[i] = new Array(kb).fill(Complex.zero());
+                MatrixStorage.fillRow(V, i, Complex.zero());
+                MatrixStorage.fillRow(W, i, Complex.zero());
             }
             // process columns inside the panel
             for (let kk = 0; kk < kb; kk++) {
                 const k = k0 + kk;
                 const colLen = n - k - 1;
                 const x: ComplexType[] = new Array(colLen);
-                for (let i = 0; i < colLen; i++) x[i] = A.array[k + 1 + i][k] as ComplexType;
+                for (let i = 0; i < colLen; i++) x[i] = A.array[MultiArrayStorage.rowColumnIndex(A.dimension, k + 1 + i, k)] as ComplexType;
                 const res = LAPACK.larfg_original(x);
                 const v: ComplexType[] = res.v;
                 const tau_k: ComplexType = res.tau;
                 const alpha: ComplexType = res.alpha;
                 TAU[k] = tau_k;
-                D[k] = A.array[k][k] as ComplexType;
+                D[k] = A.array[MultiArrayStorage.rowColumnIndex(A.dimension, k, k)] as ComplexType;
                 E[k] = alpha;
                 // write v back into A
                 for (let i = 0; i < colLen; i++) {
-                    A.array[k + 1 + i][k] = v[i];
-                    V[i][kk] = v[i]; // store in panel V
+                    A.array[MultiArrayStorage.rowColumnIndex(A.dimension, k + 1 + i, k)] = v[i];
+                    V.data[V.offset + i + kk * V.leadingDimension] = v[i]; // store in panel V
                 }
                 // compute W column for the panel
                 if (!Complex.realIsZero(Complex.abs(tau_k))) {
                     for (let i = 0; i < colLen; i++) {
                         let wsum = Complex.zero();
                         for (let j = 0; j <= i; j++) {
-                            wsum = Complex.add(wsum, Complex.mul(V[j][kk], Complex.conj(A.array[k + 1 + j][k + 1 + i] as ComplexType)));
+                            wsum = Complex.add(
+                                wsum,
+                                Complex.mul(
+                                    V.data[V.offset + j + kk * V.leadingDimension],
+                                    Complex.conj(A.array[MultiArrayStorage.rowColumnIndex(A.dimension, k + 1 + j, k + 1 + i)] as ComplexType),
+                                ),
+                            );
                         }
-                        W[i][kk] = Complex.mul(tau_k, wsum);
+                        W.data[W.offset + i + kk * W.leadingDimension] = Complex.mul(tau_k, wsum);
                     }
                 }
             } // columns in panel
@@ -2305,15 +2200,21 @@ abstract class LAPACK {
                     let sumVW = Complex.zero();
                     let sumWV = Complex.zero();
                     for (let kk = 0; kk < kb; kk++) {
-                        sumVW = Complex.add(sumVW, Complex.mul(V[i][kk], Complex.conj(W[j][kk])));
-                        sumWV = Complex.add(sumWV, Complex.mul(W[i][kk], Complex.conj(V[j][kk])));
+                        sumVW = Complex.add(sumVW, Complex.mul(V.data[V.offset + i + kk * V.leadingDimension], Complex.conj(W.data[W.offset + j + kk * W.leadingDimension])));
+                        sumWV = Complex.add(sumWV, Complex.mul(W.data[W.offset + i + kk * W.leadingDimension], Complex.conj(V.data[V.offset + j + kk * V.leadingDimension])));
                     }
-                    A.array[k0 + 1 + i][k0 + 1 + j] = Complex.sub(A.array[k0 + 1 + i][k0 + 1 + j] as ComplexType, Complex.add(sumVW, sumWV));
-                    if (i !== j) A.array[k0 + 1 + j][k0 + 1 + i] = Complex.conj(A.array[k0 + 1 + i][k0 + 1 + j] as ComplexType);
+                    A.array[MultiArrayStorage.rowColumnIndex(A.dimension, k0 + 1 + i, k0 + 1 + j)] = Complex.sub(
+                        A.array[MultiArrayStorage.rowColumnIndex(A.dimension, k0 + 1 + i, k0 + 1 + j)] as ComplexType,
+                        Complex.add(sumVW, sumWV),
+                    );
+                    if (i !== j)
+                        A.array[MultiArrayStorage.rowColumnIndex(A.dimension, k0 + 1 + j, k0 + 1 + i)] = Complex.conj(
+                            A.array[MultiArrayStorage.rowColumnIndex(A.dimension, k0 + 1 + i, k0 + 1 + j)] as ComplexType,
+                        );
                 }
             }
         } // panels
-        D[n - 1] = A.array[n - 1][n - 1] as ComplexType;
+        D[n - 1] = A.array[MultiArrayStorage.rowColumnIndex(A.dimension, n - 1, n - 1)] as ComplexType;
         E[n - 1] = Complex.zero();
         TAU[n - 1] = Complex.zero();
         return { diag: D, offdiag: E, taus: TAU };
@@ -2335,19 +2236,19 @@ abstract class LAPACK {
      * @param offdiag Sub/superdiagonal entries (length n-1)
      * @returns       Dense Hermitian matrix T (n x n)
      */
-    public static readonly tridiagonal_hermitian_to_dense = (diag: ComplexType[], offdiag: ComplexType[]): ComplexType[][] => {
+    public static readonly tridiagonal_hermitian_to_dense = (diag: ComplexType[], offdiag: ComplexType[]): MatrixRef<ComplexType> => {
         const n = diag.length;
         // Allocate n x n dense matrix initialized with zeros
-        const T: ComplexType[][] = Array.from({ length: n }, () => Array.from({ length: n }, () => Complex.zero()));
+        const T: MatrixRef<ComplexType> = MatrixStorage.create<ComplexType>(n, n, (_rowIndex, _columnIndex) => Complex.zero());
         for (let i = 0; i < n; i++) {
             // Main diagonal
-            T[i][i] = Complex.copy(diag[i]);
+            T.data[T.offset + i + i * T.leadingDimension] = Complex.copy(diag[i]);
             // First superdiagonal and subdiagonal
             if (i < n - 1) {
                 // Upper diagonal element
-                T[i][i + 1] = Complex.copy(offdiag[i]);
+                T.data[T.offset + i + (i + 1) * T.leadingDimension] = Complex.copy(offdiag[i]);
                 // Lower diagonal element (Hermitian conjugate)
-                T[i + 1][i] = Complex.conj(offdiag[i]);
+                T.data[T.offset + (i + 1) + i * T.leadingDimension] = Complex.conj(offdiag[i]);
             }
         }
         return T;
@@ -2359,19 +2260,19 @@ abstract class LAPACK {
      * For `H = A + iB`, this returns `[A -B; B A]`. The input is assumed to be
      * square and Hermitian; the routine does not revalidate symmetry.
      *
-     * @param H Complex Hermitian matrix in row-major storage.
+     * @param H Complex Hermitian matrix in column-major storage.
      * @returns Real block matrix represented with `ComplexType` real values.
      */
-    public static readonly hermitian_to_real2n = (H: ComplexType[][]): ComplexType[][] => {
-        const n = H.length;
-        const R: ComplexType[][] = Array.from({ length: 2 * n }, (_) => Array.from({ length: 2 * n }));
+    public static readonly hermitian_to_real2n = (H: MatrixRef<ComplexType>): MatrixRef<ComplexType> => {
+        const n = H.rows;
+        const R: MatrixRef<ComplexType> = MatrixStorage.create<ComplexType>(2 * n, 2 * n);
         for (let i = 0; i < n; i++) {
             for (let j = 0; j < n; j++) {
-                const hij = H[i][j] as ComplexType;
-                R[i][j] = Complex.real(hij); // A
-                R[i][j + n] = Complex.neg(Complex.imag(hij)); // -B
-                R[i + n][j] = Complex.imag(hij); // B
-                R[i + n][j + n] = Complex.real(hij); // A
+                const hij = H.data[H.offset + i + j * H.leadingDimension] as ComplexType;
+                R.data[R.offset + i + j * R.leadingDimension] = Complex.real(hij); // A
+                R.data[R.offset + i + (j + n) * R.leadingDimension] = Complex.neg(Complex.imag(hij)); // -B
+                R.data[R.offset + (i + n) + j * R.leadingDimension] = Complex.imag(hij); // B
+                R.data[R.offset + (i + n) + (j + n) * R.leadingDimension] = Complex.real(hij); // A
             }
         }
         return R;
@@ -2386,16 +2287,16 @@ abstract class LAPACK {
      * @param Q Real block eigenvector matrix produced by the `2n` transform.
      * @returns Complex eigenvector matrix.
      */
-    public static readonly real2n_to_complex_eigenvectors = (Q: ComplexType[][]): ComplexType[][] => {
-        const n = Q.length / 2;
-        const V: ComplexType[][] = Array.from({ length: n }, (_) => Array.from({ length: n }));
+    public static readonly real2n_to_complex_eigenvectors = (Q: MatrixRef<ComplexType>): MatrixRef<ComplexType> => {
+        const n = Q.rows / 2;
+        const V: MatrixRef<ComplexType> = MatrixStorage.create<ComplexType>(n, n);
         for (let j = 0; j < n; j++) {
             // Column j.
             for (let i = 0; i < n; i++) {
                 // Row i.
-                const x = Q[i][j] as ComplexType;
-                const y = Q[i + n][j] as ComplexType;
-                V[i][j] = Complex.create(x.re, y.re);
+                const x = Q.data[Q.offset + i + j * Q.leadingDimension] as ComplexType;
+                const y = Q.data[Q.offset + (i + n) + j * Q.leadingDimension] as ComplexType;
+                V.data[V.offset + i + j * V.leadingDimension] = Complex.create(x.re, y.re);
             }
         }
         return V;
@@ -2424,30 +2325,30 @@ abstract class LAPACK {
      *   - V: Eigenvectors.
      */
     public static readonly jacobi_real_symmetric_dense = (
-        T: ComplexType[][],
+        T: MatrixRef<ComplexType>,
         maxSweeps: NumLikeType = 1e3,
         tol: NumLikeType = 1e-14,
     ): {
         D: ComplexType[];
-        V: ComplexType[][];
+        V: MatrixRef<ComplexType>;
     } => {
         /* square matrix */
-        const n = T.length;
-        if (n === 0) return { D: [], V: [] };
-        if (n === 1) return { D: [T[0][0]], V: [[Complex.one()]] };
+        const n = T.rows;
+        if (n === 0) return { D: [], V: MatrixStorage.create<ComplexType>(0, 0) };
+        if (n === 1) return { D: [T.data[T.offset + 0 + 0 * T.leadingDimension]], V: MatrixStorage.create(1, 1, () => Complex.one()) };
         /* Initialize V = identity
          * Accumulator for eigenvectors (real) */
-        const V: ComplexType[][] = LAPACK.eye([n, n]);
+        const V: MatrixRef<ComplexType> = MultiArrayStorage.matrix(LAPACK.eye([n, n])) as MatrixRef<ComplexType>;
         /* Cyclic Jacobi with stable rotation formula (tau = (aqq-app)/(2*apq)) */
         for (let sweep = 0; sweep < toNumber(maxSweeps); sweep++) {
             let maxOff = Complex.zero();
             for (let p = 0; p < n - 1; p++) {
                 for (let q = p + 1; q < n; q++) {
-                    const tpq = T[p][q] as ComplexType;
+                    const tpq = T.data[T.offset + p + q * T.leadingDimension] as ComplexType;
                     maxOff = Complex.max(maxOff, Complex.abs(tpq));
                     if (Complex.realLessThan(Complex.abs(tpq), tol)) continue;
-                    const tpp = T[p][p];
-                    const tqq = T[q][q];
+                    const tpp = T.data[T.offset + p + p * T.leadingDimension];
+                    const tqq = T.data[T.offset + q + q * T.leadingDimension];
                     /* stable tau and t */
                     const denom = Complex.mul(Complex.two(), tpq);
                     /* avoid division by zero (if denom==0, skip) */
@@ -2460,30 +2361,30 @@ abstract class LAPACK {
                     /* Apply rotation to T */
                     for (let k = 0; k < n; k++) {
                         if (k !== p && k !== q) {
-                            const tkp = T[k][p];
-                            const tkq = T[k][q];
-                            T[k][p] = Complex.sub(Complex.mul(c, tkp), Complex.mul(s, tkq));
-                            T[p][k] = T[k][p];
-                            T[k][q] = Complex.add(Complex.mul(s, tkp), Complex.mul(c, tkq));
-                            T[q][k] = T[k][q];
+                            const tkp = T.data[T.offset + k + p * T.leadingDimension];
+                            const tkq = T.data[T.offset + k + q * T.leadingDimension];
+                            T.data[T.offset + k + p * T.leadingDimension] = Complex.sub(Complex.mul(c, tkp), Complex.mul(s, tkq));
+                            T.data[T.offset + p + k * T.leadingDimension] = T.data[T.offset + k + p * T.leadingDimension];
+                            T.data[T.offset + k + q * T.leadingDimension] = Complex.add(Complex.mul(s, tkp), Complex.mul(c, tkq));
+                            T.data[T.offset + q + k * T.leadingDimension] = T.data[T.offset + k + q * T.leadingDimension];
                         }
                     }
-                    T[p][p] = Complex.add(
+                    T.data[T.offset + p + p * T.leadingDimension] = Complex.add(
                         Complex.sub(Complex.mul(Complex.mul(c, c), tpp), Complex.mul(Complex.mul(Complex.mul(Complex.two(), s), c), tpq)),
                         Complex.mul(Complex.mul(s, s), tqq),
                     );
-                    T[q][q] = Complex.add(
+                    T.data[T.offset + q + q * T.leadingDimension] = Complex.add(
                         Complex.add(Complex.mul(Complex.mul(s, s), tpp), Complex.mul(Complex.mul(Complex.mul(Complex.two(), s), c), tpq)),
                         Complex.mul(Complex.mul(c, c), tqq),
                     );
-                    T[p][q] = Complex.zero();
-                    T[q][p] = Complex.zero();
+                    T.data[T.offset + p + q * T.leadingDimension] = Complex.zero();
+                    T.data[T.offset + q + p * T.leadingDimension] = Complex.zero();
                     /* update V (columns p and q) */
                     for (let r = 0; r < n; r++) {
-                        const vrp = V[r][p];
-                        const vrq = V[r][q];
-                        V[r][p] = Complex.sub(Complex.mul(c, vrp), Complex.mul(s, vrq));
-                        V[r][q] = Complex.add(Complex.mul(s, vrp), Complex.mul(c, vrq));
+                        const vrp = V.data[V.offset + r + p * V.leadingDimension];
+                        const vrq = V.data[V.offset + r + q * V.leadingDimension];
+                        V.data[V.offset + r + p * V.leadingDimension] = Complex.sub(Complex.mul(c, vrp), Complex.mul(s, vrq));
+                        V.data[V.offset + r + q * V.leadingDimension] = Complex.add(Complex.mul(s, vrp), Complex.mul(c, vrq));
                     }
                 }
             }
@@ -2502,23 +2403,23 @@ abstract class LAPACK {
      * @returns
      */
     public static readonly jacobi_symmetric_hermitian = (
-        T: ComplexType[][],
+        T: MatrixRef<ComplexType>,
         maxSweeps?: number,
         tol?: number,
     ): {
         D: ComplexType[];
-        V: ComplexType[][];
+        V: MatrixRef<ComplexType>;
     } => {
-        const n = T.length;
-        const Z: ComplexType[][] = Array.from({ length: n }, (_, i) => Array.from({ length: n }, (__, j) => (i === j ? Complex.create(1) : Complex.zero())));
+        const n = T.rows;
+        const Z: MatrixRef<ComplexType> = MatrixStorage.create<ComplexType>(n, n, (i, j) => (i === j ? Complex.create(1) : Complex.zero()));
         const eps = tol ?? 1e-12;
         const maxS = maxSweeps ?? Math.max(50, Math.floor(1000 / Math.max(1, n)));
 
-        const offNorm = (M: ComplexType[][]) => {
+        const offNorm = (M: MatrixRef<ComplexType>) => {
             let sum = 0;
             for (let i = 0; i < n; i++)
                 for (let j = i + 1; j < n; j++) {
-                    const a = Complex.abs(M[i][j]);
+                    const a = Complex.abs(M.data[M.offset + i + j * M.leadingDimension]);
                     const aval = Complex.realToNumber(a);
                     sum += aval * aval;
                 }
@@ -2529,10 +2430,10 @@ abstract class LAPACK {
             let any = false;
             for (let p = 0; p < n - 1; p++) {
                 for (let q = p + 1; q < n; q++) {
-                    const apq = T[p][q];
+                    const apq = T.data[T.offset + p + q * T.leadingDimension];
                     if (Complex.realToNumber(Complex.le(Complex.abs(apq), Complex.create(eps)))) continue;
-                    const app = T[p][p];
-                    const aqq = T[q][q];
+                    const app = T.data[T.offset + p + p * T.leadingDimension];
+                    const aqq = T.data[T.offset + q + q * T.leadingDimension];
 
                     // Choose rotation using real parts (robust)
                     const real_apq = Complex.realToNumber(Complex.real(apq));
@@ -2545,27 +2446,27 @@ abstract class LAPACK {
                     // update T (Hermitian) and accumulate Z
                     for (let k = 0; k < n; k++) {
                         if (k === p || k === q) continue;
-                        const akp = T[k][p];
-                        const akq = T[k][q];
-                        T[k][p] = Complex.sub(Complex.mul(Complex.create(c), akp), Complex.mul(Complex.create(s), akq));
-                        T[p][k] = Complex.conj(T[k][p]);
-                        T[k][q] = Complex.add(Complex.mul(Complex.create(s), akp), Complex.mul(Complex.create(c), akq));
-                        T[q][k] = Complex.conj(T[k][q]);
+                        const akp = T.data[T.offset + k + p * T.leadingDimension];
+                        const akq = T.data[T.offset + k + q * T.leadingDimension];
+                        T.data[T.offset + k + p * T.leadingDimension] = Complex.sub(Complex.mul(Complex.create(c), akp), Complex.mul(Complex.create(s), akq));
+                        T.data[T.offset + p + k * T.leadingDimension] = Complex.conj(T.data[T.offset + k + p * T.leadingDimension]);
+                        T.data[T.offset + k + q * T.leadingDimension] = Complex.add(Complex.mul(Complex.create(s), akp), Complex.mul(Complex.create(c), akq));
+                        T.data[T.offset + q + k * T.leadingDimension] = Complex.conj(T.data[T.offset + k + q * T.leadingDimension]);
                     }
 
                     const new_app = Complex.add(Complex.sub(Complex.mul(Complex.create(c * c), app), Complex.mul(Complex.create(2 * s * c), apq)), Complex.mul(Complex.create(s * s), aqq));
                     const new_aqq = Complex.add(Complex.add(Complex.mul(Complex.create(s * s), app), Complex.mul(Complex.create(2 * s * c), apq)), Complex.mul(Complex.create(c * c), aqq));
-                    T[p][p] = new_app;
-                    T[q][q] = new_aqq;
-                    T[p][q] = Complex.zero();
-                    T[q][p] = Complex.zero();
+                    T.data[T.offset + p + p * T.leadingDimension] = new_app;
+                    T.data[T.offset + q + q * T.leadingDimension] = new_aqq;
+                    T.data[T.offset + p + q * T.leadingDimension] = Complex.zero();
+                    T.data[T.offset + q + p * T.leadingDimension] = Complex.zero();
 
                     // update Z (eigenvector accumulator)
                     for (let r = 0; r < n; r++) {
-                        const zrp = Z[r][p];
-                        const zrq = Z[r][q];
-                        Z[r][p] = Complex.sub(Complex.mul(Complex.create(c), zrp), Complex.mul(Complex.create(s), zrq));
-                        Z[r][q] = Complex.add(Complex.mul(Complex.create(s), zrp), Complex.mul(Complex.create(c), zrq));
+                        const zrp = Z.data[Z.offset + r + p * Z.leadingDimension];
+                        const zrq = Z.data[Z.offset + r + q * Z.leadingDimension];
+                        Z.data[Z.offset + r + p * Z.leadingDimension] = Complex.sub(Complex.mul(Complex.create(c), zrp), Complex.mul(Complex.create(s), zrq));
+                        Z.data[Z.offset + r + q * Z.leadingDimension] = Complex.add(Complex.mul(Complex.create(s), zrp), Complex.mul(Complex.create(c), zrq));
                     }
                     any = true;
                 }
@@ -2575,28 +2476,30 @@ abstract class LAPACK {
         }
 
         const D: ComplexType[] = new Array(n);
-        for (let i = 0; i < n; i++) D[i] = T[i][i];
+        for (let i = 0; i < n; i++) D[i] = T.data[T.offset + i + i * T.leadingDimension];
         return { D, V: Z };
     };
 
     /**
      * Find the element with the highest magnitude in the column (pivot).
-     * @param array Row-major order bidimensional MultiArray structure.
+     * @param array Column-major matrix descriptor borrowing the numeric storage.
      * @param column Column to find the pivot.
      * @param rowStart Row start (to deal with multidimensional operations and functions). Default is `0`.
-     * @param rowEnd Row end (to deal with multidimensional operations and functions). Default is `array.length`.
+     * @param rowEnd Row end (to deal with multidimensional operations and functions). Default is `array.rows`.
      * @returns An object containing:
      * - pivotRow - Row index of pivot element (relative to rowStart).
      * - pivotAbs - Absolute value of pivot.
      * - pivotIsZero - `true` if pivot element is zero (improbable null column.).
      */
     public static readonly column_pivot = (
-        array: ComplexType[][],
+        array: MatrixRef<ComplexType>,
         column: number,
         rowStart: number = 0,
-        rowEnd: number = array.length,
+        rowEnd: number = array.rows,
     ): { pivotRow: number; pivotAbs: ComplexType; pivotIsZero: boolean } => {
-        const absArray = array.slice(rowStart, rowEnd).map((row) => Complex.abs(row[column] as ComplexType));
+        const absArray = MatrixStorage.mapRows(MatrixStorage.submatrix(array, rowStart, 0, rowEnd - rowStart, array.columns), (row) =>
+            Complex.abs(row.data[row.offset + column * row.increment] as ComplexType),
+        );
         const pivotRow = absArray.reduce((iMax, x, i, arr) => (Complex.toBoolean(Complex.gt(x, arr[iMax])) ? i : iMax), 0);
         return {
             pivotRow,
@@ -2607,19 +2510,19 @@ abstract class LAPACK {
 
     /**
      * Normalize eigenvector phases so that pivot element in each column becomes real positive.
-     * Modifies V in-place (ComplexType[][]).
+     * Modifies V in-place (MatrixRef<ComplexType>).
      * @param V
      * @param pivotPositive
      */
-    public static readonly normalize_eigenvector_phases = (V: ComplexType[][], pivotPositive: boolean = true): void => {
-        const n = V.length; // n rows
-        const m = V[0].length; // m columns (columns = eigenvectors)
+    public static readonly normalize_eigenvector_phases = (V: MatrixRef<ComplexType>, pivotPositive: boolean = true): void => {
+        const n = V.rows; // n rows
+        const m = MatrixStorage.requiredColumns(V); // m columns (columns = eigenvectors)
         for (let j = 0; j < m; j++) {
             // 1) Find the element with the highest magnitude. (pivot p = argmax_i |V[i][j]|)
-            const { pivotRow, pivotAbs, pivotIsZero } = LAPACK.column_pivot(V as ComplexType[][], j);
+            const { pivotRow, pivotAbs, pivotIsZero } = LAPACK.column_pivot(V as MatrixRef<ComplexType>, j);
             if (pivotIsZero) continue; // Improbable null column.
             // 2) Compute phase = pivot / |pivot|
-            const pivot = V[pivotRow][j] as ComplexType;
+            const pivot = V.data[V.offset + pivotRow + j * V.leadingDimension] as ComplexType;
             // phase = conj(pivot) / |pivot|
             let phase = Complex.rdiv(Complex.conj(pivot), pivotAbs);
             // 3) Ensure pivot becomes real positive (if flag pivotPositive is true): negate phase if pivot * phase < 0 (MATLAB/Octave compatibility).
@@ -2628,7 +2531,7 @@ abstract class LAPACK {
             }
             // 4) apply phase correction to entire column j
             for (let i = 0; i < n; i++) {
-                V[i][j] = Complex.mul(V[i][j] as ComplexType, phase);
+                V.data[V.offset + i + j * V.leadingDimension] = Complex.mul(V.data[V.offset + i + j * V.leadingDimension] as ComplexType, phase);
             }
         }
     };
@@ -2639,7 +2542,7 @@ abstract class LAPACK {
         maxIter: number = diag.length * 1e3,
     ): {
         D: ComplexType[];
-        V: ComplexType[][];
+        V: MatrixRef<ComplexType>;
         complex: boolean;
     } => {
         const n = diag.length;
@@ -2685,23 +2588,23 @@ abstract class LAPACK {
         /* Jacobi eigensolver (principal algorithm) */
         const jac = LAPACK.jacobi_real_symmetric_dense(T, maxIter);
         let D = jac.D.map((z) => Complex.copy(z));
-        let Vnum = jac.V.map((row) => row.map((z) => Complex.copy(z)));
+        let Vnum = MatrixStorage.map(jac.V, (_value, _rowIndex, _column) => ((z) => Complex.copy(z))(_value));
         /* Recover complex eigenvectors if needed */
         if (needComplexPath) {
             for (let r = 0; r < n; r++) {
                 for (let c = 0; c < n; c++) {
-                    Vnum[r][c] = Complex.mul(u[r], Vnum[r][c]);
+                    Vnum.data[Vnum.offset + r + c * Vnum.leadingDimension] = Complex.mul(u[r], Vnum.data[Vnum.offset + r + c * Vnum.leadingDimension]);
                 }
             }
         }
         /* Sort eigenvalues and eigenvectors */
         const idx = D.map((v, i) => ({ v, i })).sort((a, b) => Complex.realToNumber(a.v) - Complex.realToNumber(b.v));
-        const V: ComplexType[][] = Array.from({ length: n }, () => Array(n));
+        const V: MatrixRef<ComplexType> = MatrixStorage.create<ComplexType>(n, n);
         const Dsorted = idx.map((x) => x.v);
         for (let c = 0; c < n; c++) {
             const oldc = idx[c].i;
             for (let r = 0; r < n; r++) {
-                V[r][c] = Complex.copy(Vnum[r][oldc]);
+                V.data[V.offset + r + c * V.leadingDimension] = Complex.copy(Vnum.data[Vnum.offset + r + oldc * Vnum.leadingDimension]);
             }
         }
         LAPACK.normalize_eigenvector_phases(V);
@@ -2717,15 +2620,15 @@ abstract class LAPACK {
      * D: diagonal entries (Hermitian ⇒ real-valued, but kept as ComplexType)
      * E: subdiagonal entries (ComplexType, length n-1)
      */
-    public static readonly steqr_vectors_tridiagonal = (D: ComplexType[], E: ComplexType[], maxIts: number = 1000): { D: ComplexType[]; V: ComplexType[][] } => {
+    public static readonly steqr_vectors_tridiagonal = (D: ComplexType[], E: ComplexType[], maxIts: number = 1000): { D: ComplexType[]; V: MatrixRef<ComplexType> } => {
         const n = D.length;
 
         // --- Trivial cases ---
-        if (n === 0) return { D: [], V: [] };
+        if (n === 0) return { D: [], V: MatrixStorage.create<ComplexType>(0, 0) };
         if (n === 1)
             return {
                 D: [Complex.copy(D[0])],
-                V: [[Complex.one()]],
+                V: MatrixStorage.create(1, 1, () => Complex.one()),
             };
 
         // --- Copy working arrays (LAPACK uses in-place updates) ---
@@ -2733,7 +2636,7 @@ abstract class LAPACK {
         const Ework = E.map((e) => Complex.copy(e));
 
         // --- Accumulator for eigenvectors ---
-        const Z: ComplexType[][] = Array.from({ length: n }, (_, i) => Array.from({ length: n }, (_, j) => (i === j ? Complex.one() : Complex.zero())));
+        const Z: MatrixRef<ComplexType> = MatrixStorage.create<ComplexType>(n, n, (i, j) => (i === j ? Complex.one() : Complex.zero()));
 
         const eps = Number.EPSILON || 2.220446049250313e-16;
 
@@ -2811,10 +2714,10 @@ abstract class LAPACK {
 
                 // Accumulate rotation into Z
                 for (let i = 0; i < n; i++) {
-                    const zik = Z[i][k];
-                    const zik1 = Z[i][k + 1];
-                    Z[i][k] = Complex.sub(Complex.mul(c, zik), Complex.mul(s, zik1));
-                    Z[i][k + 1] = Complex.add(Complex.mul(Complex.conj(s), zik), Complex.mul(c, zik1));
+                    const zik = Z.data[Z.offset + i + k * Z.leadingDimension];
+                    const zik1 = Z.data[Z.offset + i + (k + 1) * Z.leadingDimension];
+                    Z.data[Z.offset + i + k * Z.leadingDimension] = Complex.sub(Complex.mul(c, zik), Complex.mul(s, zik1));
+                    Z.data[Z.offset + i + (k + 1) * Z.leadingDimension] = Complex.add(Complex.mul(Complex.conj(s), zik), Complex.mul(c, zik1));
                 }
             }
 
@@ -2851,7 +2754,7 @@ abstract class LAPACK {
         if (n !== A.dimension[1]) throw new Error('orgtr: A must be square');
         // Start with identity
         const Q = new MultiArray([n, n]);
-        Q.array = LAPACK.eye(n, n); // reuse your helper that returns ComplexType[][] identity
+        MultiArrayStorage.assignMatrix(Q, LAPACK.eye(n, n)); // reuse your helper that returns MatrixRef<ComplexType> identity
         // Apply H_{n-2}, ..., H_0 (reverse order) to Q (left multiplication)
         for (let k = n - 2; k >= 0; k--) {
             // reconstruct v for step k: length = n - (k+1) = n-k-1
@@ -2859,7 +2762,7 @@ abstract class LAPACK {
             const v: ComplexType[] = new Array(vlen);
             // v[0] is stored at A[k+1, k]
             for (let i = 0; i < vlen; i++) {
-                v[i] = A.array[k + 1 + i][k] as ComplexType;
+                v[i] = A.array[MultiArrayStorage.rowColumnIndex(A.dimension, k + 1 + i, k)] as ComplexType;
             }
             // ensure v[0] == 1. In sytrd we wrote v[0]=1 there, so this holds.
             const tau_k = taus[k];
@@ -2888,7 +2791,7 @@ abstract class LAPACK {
         const n: number = A.dimension[0];
         if (n !== A.dimension[1]) throw new Error('orgtr_blocked: A must be square');
         const Q = new MultiArray([n, n]);
-        Q.array = LAPACK.eye(n, n);
+        MultiArrayStorage.assignMatrix(Q, LAPACK.eye(n, n));
         const block = Math.max(1, Math.floor(blockSize ?? BLAS.settings.blockSize));
         // Apply reflectors H_{n-2}, ..., H_0 (reverse order)
         for (let k0 = n - 2 - ((n - 2) % block); k0 >= 0; k0 -= block) {
@@ -2901,7 +2804,7 @@ abstract class LAPACK {
                 if (vlen <= 0) continue;
                 // reconstruct v from A: v[i] = A[k+1+i, k] for i=0..vlen-1
                 const v: ComplexType[] = new Array(vlen);
-                for (let i = 0; i < vlen; i++) v[i] = A.array[k + 1 + i][k] as ComplexType;
+                for (let i = 0; i < vlen; i++) v[i] = A.array[MultiArrayStorage.rowColumnIndex(A.dimension, k + 1 + i, k)] as ComplexType;
                 const tau_k = taus[k];
                 if (Complex.realIsZero(Complex.abs(tau_k))) continue;
                 // apply H = I - tau * v * vᴴ to Q (rows k+1..n-1, all cols) using blocked left-application
@@ -2934,23 +2837,23 @@ abstract class LAPACK {
         if (n !== A.dimension[1]) throw new Error('orgtr_blocked_w: A must be square');
         // Initialize Q as identity
         const Q = new MultiArray([n, n]);
-        Q.array = LAPACK.eye(n, n);
+        MultiArrayStorage.assignMatrix(Q, LAPACK.eye(n, n));
         const block = Math.max(1, Math.floor(blockSize ?? BLAS.settings.blockSize));
         for (let k0 = n - 2; k0 >= 0; k0 -= block) {
             const kb = Math.min(block, k0 + 1);
             // Allocate panel matrices
-            const V: ComplexType[][] = new Array(n - k0 - 1);
-            const W: ComplexType[][] = new Array(n - k0 - 1);
+            const V: MatrixRef<ComplexType> = MatrixStorage.create<ComplexType>(n - k0 - 1, kb);
+            const W: MatrixRef<ComplexType> = MatrixStorage.create<ComplexType>(n - k0 - 1, kb);
             for (let i = 0; i < n - k0 - 1; i++) {
-                V[i] = new Array(kb).fill(Complex.zero());
-                W[i] = new Array(kb).fill(Complex.zero());
+                MatrixStorage.fillRow(V, i, Complex.zero());
+                MatrixStorage.fillRow(W, i, Complex.zero());
             }
             // Extract Householder vectors into panel V
             for (let kk = 0; kk < kb; kk++) {
                 const k = k0 - kb + 1 + kk;
                 const len = n - k - 1;
                 for (let i = 0; i < len; i++) {
-                    V[i][kk] = A.array[k + 1 + i][k] as ComplexType;
+                    V.data[V.offset + i + kk * V.leadingDimension] = A.array[MultiArrayStorage.rowColumnIndex(A.dimension, k + 1 + i, k)] as ComplexType;
                 }
             }
             // Accumulate W columns for the panel
@@ -2962,9 +2865,15 @@ abstract class LAPACK {
                 for (let i = 0; i < len; i++) {
                     let wsum = Complex.zero();
                     for (let j = 0; j <= i; j++) {
-                        wsum = Complex.add(wsum, Complex.mul(V[j][kk], Complex.conj(Q.array[k + 1 + j][k + 1 + i] as ComplexType)));
+                        wsum = Complex.add(
+                            wsum,
+                            Complex.mul(
+                                V.data[V.offset + j + kk * V.leadingDimension],
+                                Complex.conj(Q.array[MultiArrayStorage.rowColumnIndex(Q.dimension, k + 1 + j, k + 1 + i)] as ComplexType),
+                            ),
+                        );
                     }
-                    W[i][kk] = Complex.mul(tau_k, wsum);
+                    W.data[W.offset + i + kk * W.leadingDimension] = Complex.mul(tau_k, wsum);
                 }
             }
             // Apply block update to Q: Q := Q - V*Wᴴ - W*Vᴴ
@@ -2973,10 +2882,19 @@ abstract class LAPACK {
                     let sumVW = Complex.zero();
                     let sumWV = Complex.zero();
                     for (let kk = 0; kk < kb; kk++) {
-                        sumVW = Complex.add(sumVW, Complex.mul(V[i][kk], Complex.conj(W[j - k0 - 1 + i]?.[kk] ?? Complex.zero())));
-                        sumWV = Complex.add(sumWV, Complex.mul(W[i][kk], Complex.conj(V[j - k0 - 1 + i]?.[kk] ?? Complex.zero())));
+                        sumVW = Complex.add(
+                            sumVW,
+                            Complex.mul(V.data[V.offset + i + kk * V.leadingDimension], Complex.conj(W.data[W.offset + (j - k0 - 1 + i) + kk * W.leadingDimension] ?? Complex.zero())),
+                        );
+                        sumWV = Complex.add(
+                            sumWV,
+                            Complex.mul(W.data[W.offset + i + kk * W.leadingDimension], Complex.conj(V.data[V.offset + (j - k0 - 1 + i) + kk * V.leadingDimension] ?? Complex.zero())),
+                        );
                     }
-                    Q.array[k0 + 1 + i][j] = Complex.sub(Q.array[k0 + 1 + i][j] as ComplexType, Complex.add(sumVW, sumWV));
+                    Q.array[MultiArrayStorage.rowColumnIndex(Q.dimension, k0 + 1 + i, j)] = Complex.sub(
+                        Q.array[MultiArrayStorage.rowColumnIndex(Q.dimension, k0 + 1 + i, j)] as ComplexType,
+                        Complex.add(sumVW, sumWV),
+                    );
                 }
             }
         }
@@ -3000,8 +2918,8 @@ abstract class LAPACK {
             // Solve the tridiagonal problem. ZSTEQR semantics: Q := Q * Z.
             const { D, V } = LAPACK.steqr_vectors(diag, offdiag.map(Complex.conj));
             // Multiply Q by the tridiagonal eigenvectors.
-            const vectors = new MultiArray([V.length, V[0].length]);
-            vectors.array = V;
+            const vectors = new MultiArray([V.rows, MatrixStorage.requiredColumns(V)]);
+            MultiArrayStorage.assignMatrix(vectors, V);
             Q = LAPACK.mtimes(Q, vectors);
             return { D: MultiArray.toDiagonalMatrix(D), V: Q };
         } else {
@@ -3019,14 +2937,14 @@ abstract class LAPACK {
         // hetrd retains the LOWER diagonal; dense construction and steqr use UPPER.
         const upper = offdiag.map(Complex.conj);
         const T = new MultiArray([n, n]);
-        T.array = LAPACK.tridiagonal_hermitian_to_dense(diag, upper);
+        MultiArrayStorage.assignMatrix(T, LAPACK.tridiagonal_hermitian_to_dense(diag, upper));
         MultiArray.setType(T);
         const { D, V } = LAPACK.steqr_vectors(diag, upper);
-        T.array = T.array.map((row) => row.map((value) => Complex.mul(value as ComplexType, scale)));
+        T.array = MultiArrayStorage.mapRowOrder(T, (_value, _column, _row, _rowIndex) => ((value) => Complex.mul(value as ComplexType, scale))(_value));
         const scaledD = D.map((value) => Complex.mul(value, scale));
         if (!computeVectors) return { D: MultiArray.toColumnVector(scaledD), T };
         const Z = new MultiArray([n, n]);
-        Z.array = V;
+        MultiArrayStorage.assignMatrix(Z, V);
         const vectors = LAPACK.mtimes(LAPACK.ungtr(Acopy, taus), Z);
         MultiArray.setType(vectors);
         return { D: MultiArray.toDiagonalMatrix(scaledD), V: vectors, T };

@@ -1,4 +1,6 @@
 /// <reference types="jest" />
+import { MultiArrayStorage } from './MultiArrayStorage';
+import { presentationRows } from '../test/helpers/ArrayStorage';
 import path from 'node:path';
 import { Complex, ComplexType } from './Complex';
 import { CharString } from './CharString';
@@ -18,7 +20,7 @@ const createRealMatrix = (values: number[][]): MultiArray => {
     const result = new MultiArray([values.length, values[0].length]);
     for (let i = 0; i < values.length; i++) {
         for (let j = 0; j < values[i].length; j++) {
-            result.array[i][j] = Complex.create(values[i][j]);
+            result.array[MultiArrayStorage.rowColumnIndex(result.dimension, i, j)] = Complex.create(values[i][j]);
         }
     }
     return result;
@@ -28,7 +30,7 @@ const createComplexMatrix = (values: [number, number][][]): MultiArray => {
     const result = new MultiArray([values.length, values[0].length]);
     for (let i = 0; i < values.length; i++) {
         for (let j = 0; j < values[i].length; j++) {
-            result.array[i][j] = Complex.create(values[i][j][0], values[i][j][1]);
+            result.array[MultiArrayStorage.rowColumnIndex(result.dimension, i, j)] = Complex.create(values[i][j][0], values[i][j][1]);
         }
     }
     return result;
@@ -38,8 +40,8 @@ const expectRealMatrix = (actual: MultiArray, expected: number[][]): void => {
     expect(actual.dimension).toEqual([expected.length, expected[0].length]);
     for (let i = 0; i < expected.length; i++) {
         for (let j = 0; j < expected[i].length; j++) {
-            expect(Complex.realToNumber(actual.array[i][j] as ComplexType)).toBeCloseTo(expected[i][j], 10);
-            expect(Complex.imagToNumber(actual.array[i][j] as ComplexType)).toBeCloseTo(0, 10);
+            expect(Complex.realToNumber(actual.array[MultiArrayStorage.rowColumnIndex(actual.dimension, i, j)] as ComplexType)).toBeCloseTo(expected[i][j], 10);
+            expect(Complex.imagToNumber(actual.array[MultiArrayStorage.rowColumnIndex(actual.dimension, i, j)] as ComplexType)).toBeCloseTo(0, 10);
         }
     }
 };
@@ -94,8 +96,8 @@ describe(`${unitName} unit test (.${testExtension} test file).`, () => {
             expect(Complex.imagToNumber(LinearAlgebra.transpose(complex) as ComplexType)).toBe(2);
             expect(Complex.realToNumber(LinearAlgebra.ctranspose(complex) as ComplexType)).toBe(1);
             expect(Complex.imagToNumber(LinearAlgebra.ctranspose(complex) as ComplexType)).toBe(-2);
-            expect((LinearAlgebra.transpose(charVector) as MultiArray).array.map((row) => (row[0] as CharString).str)).toEqual(['a', 'b']);
-            expect((LinearAlgebra.ctranspose(charVector) as MultiArray).array.map((row) => (row[0] as CharString).str)).toEqual(['a', 'b']);
+            expect(presentationRows(LinearAlgebra.transpose(charVector) as MultiArray).map((row) => (row[0] as CharString).str)).toEqual(['a', 'b']);
+            expect(presentationRows(LinearAlgebra.ctranspose(charVector) as MultiArray).map((row) => (row[0] as CharString).str)).toEqual(['a', 'b']);
         });
 
         it('LinearAlgebra.transpose and ctranspose should preserve cell arrays without conjugating cell contents.', () => {
@@ -115,9 +117,9 @@ describe(`${unitName} unit test (.${testExtension} test file).`, () => {
             expect(conjugateTransposed.isCell).toBe(true);
             expect(transposed.dimension).toEqual([2, 2]);
             expect(conjugateTransposed.dimension).toEqual([2, 2]);
-            expect(Complex.imagToNumber(transposed.array[0][0] as ComplexType)).toBe(2);
-            expect(Complex.imagToNumber(conjugateTransposed.array[0][0] as ComplexType)).toBe(2);
-            expect(Complex.realToNumber(conjugateTransposed.array[0][1] as ComplexType)).toBe(3);
+            expect(Complex.imagToNumber(transposed.array[MultiArrayStorage.rowColumnIndex(transposed.dimension, 0, 0)] as ComplexType)).toBe(2);
+            expect(Complex.imagToNumber(conjugateTransposed.array[MultiArrayStorage.rowColumnIndex(conjugateTransposed.dimension, 0, 0)] as ComplexType)).toBe(2);
+            expect(Complex.realToNumber(conjugateTransposed.array[MultiArrayStorage.rowColumnIndex(conjugateTransposed.dimension, 0, 1)] as ComplexType)).toBe(3);
         });
 
         it('Interpreter should be instatiated and should parse, evaluate and unparse a simple real expression (interpreter test).', () => {
@@ -274,10 +276,10 @@ describe(`${unitName} unit test (.${testExtension} test file).`, () => {
             ]);
             const complexSolution = LinearAlgebra.mldivide(complexOverdetermined, complexRightHandSide);
             expect(complexSolution.dimension).toEqual([2, 1]);
-            expect(Complex.realToNumber(complexSolution.array[0][0] as ComplexType)).toBeCloseTo(1, 10);
-            expect(Complex.imagToNumber(complexSolution.array[0][0] as ComplexType)).toBeCloseTo(1, 10);
-            expect(Complex.realToNumber(complexSolution.array[1][0] as ComplexType)).toBeCloseTo(2, 10);
-            expect(Complex.imagToNumber(complexSolution.array[1][0] as ComplexType)).toBeCloseTo(2, 10);
+            expect(Complex.realToNumber(complexSolution.array[MultiArrayStorage.rowColumnIndex(complexSolution.dimension, 0, 0)] as ComplexType)).toBeCloseTo(1, 10);
+            expect(Complex.imagToNumber(complexSolution.array[MultiArrayStorage.rowColumnIndex(complexSolution.dimension, 0, 0)] as ComplexType)).toBeCloseTo(1, 10);
+            expect(Complex.realToNumber(complexSolution.array[MultiArrayStorage.rowColumnIndex(complexSolution.dimension, 1, 0)] as ComplexType)).toBeCloseTo(2, 10);
+            expect(Complex.imagToNumber(complexSolution.array[MultiArrayStorage.rowColumnIndex(complexSolution.dimension, 1, 0)] as ComplexType)).toBeCloseTo(2, 10);
         });
 
         it('LinearAlgebra.rank should compute SVD-based numerical rank', () => {
@@ -305,28 +307,28 @@ describe(`${unitName} unit test (.${testExtension} test file).`, () => {
 
         it('LinearAlgebra.dot of simple real vectors', () => {
             const A = new MultiArray([1, 3]);
-            A.array[0][0] = Complex.create(4);
-            A.array[0][1] = Complex.create(-1);
-            A.array[0][2] = Complex.create(2);
+            A.array[MultiArrayStorage.rowColumnIndex(A.dimension, 0, 0)] = Complex.create(4);
+            A.array[MultiArrayStorage.rowColumnIndex(A.dimension, 0, 1)] = Complex.create(-1);
+            A.array[MultiArrayStorage.rowColumnIndex(A.dimension, 0, 2)] = Complex.create(2);
             const B = new MultiArray([1, 3]);
-            B.array[0][0] = Complex.create(2);
-            B.array[0][1] = Complex.create(-2);
-            B.array[0][2] = Complex.create(-1);
+            B.array[MultiArrayStorage.rowColumnIndex(B.dimension, 0, 0)] = Complex.create(2);
+            B.array[MultiArrayStorage.rowColumnIndex(B.dimension, 0, 1)] = Complex.create(-2);
+            B.array[MultiArrayStorage.rowColumnIndex(B.dimension, 0, 2)] = Complex.create(-1);
             const C = Complex.realToNumber(LinearAlgebra.dot(A, B) as ComplexType);
             expect(C.valueOf()).toBeCloseTo(4 * 2 + -1 * -2 + 2 * -1);
         });
 
         it('LinearAlgebra.dot of complex vectors', () => {
             const A = new MultiArray([1, 4]);
-            A.array[0][0] = Complex.create(1, 1);
-            A.array[0][1] = Complex.create(1, -1);
-            A.array[0][2] = Complex.create(-1, 1);
-            A.array[0][3] = Complex.create(-1, -1);
+            A.array[MultiArrayStorage.rowColumnIndex(A.dimension, 0, 0)] = Complex.create(1, 1);
+            A.array[MultiArrayStorage.rowColumnIndex(A.dimension, 0, 1)] = Complex.create(1, -1);
+            A.array[MultiArrayStorage.rowColumnIndex(A.dimension, 0, 2)] = Complex.create(-1, 1);
+            A.array[MultiArrayStorage.rowColumnIndex(A.dimension, 0, 3)] = Complex.create(-1, -1);
             const B = new MultiArray([1, 4]);
-            B.array[0][0] = Complex.create(3, -4);
-            B.array[0][1] = Complex.create(6, -2);
-            B.array[0][2] = Complex.create(1, 2);
-            B.array[0][3] = Complex.create(4, 3);
+            B.array[MultiArrayStorage.rowColumnIndex(B.dimension, 0, 0)] = Complex.create(3, -4);
+            B.array[MultiArrayStorage.rowColumnIndex(B.dimension, 0, 1)] = Complex.create(6, -2);
+            B.array[MultiArrayStorage.rowColumnIndex(B.dimension, 0, 2)] = Complex.create(1, 2);
+            B.array[MultiArrayStorage.rowColumnIndex(B.dimension, 0, 3)] = Complex.create(4, 3);
             const C = LinearAlgebra.dot(A, B) as ComplexType;
             expect(Complex.realToNumber(C)).toBeCloseTo(1);
             expect(Complex.imagToNumber(C)).toBeCloseTo(-5);
@@ -335,12 +337,12 @@ describe(`${unitName} unit test (.${testExtension} test file).`, () => {
         test('dot product of simple real vectors', () => {
             const A = new MultiArray([1, 3]);
             const B = new MultiArray([1, 3]);
-            A.array[0][0] = Complex.create(4);
-            A.array[0][1] = Complex.create(-1);
-            A.array[0][2] = Complex.create(2);
-            B.array[0][0] = Complex.create(2);
-            B.array[0][1] = Complex.create(-2);
-            B.array[0][2] = Complex.create(-1);
+            A.array[MultiArrayStorage.rowColumnIndex(A.dimension, 0, 0)] = Complex.create(4);
+            A.array[MultiArrayStorage.rowColumnIndex(A.dimension, 0, 1)] = Complex.create(-1);
+            A.array[MultiArrayStorage.rowColumnIndex(A.dimension, 0, 2)] = Complex.create(2);
+            B.array[MultiArrayStorage.rowColumnIndex(B.dimension, 0, 0)] = Complex.create(2);
+            B.array[MultiArrayStorage.rowColumnIndex(B.dimension, 0, 1)] = Complex.create(-2);
+            B.array[MultiArrayStorage.rowColumnIndex(B.dimension, 0, 2)] = Complex.create(-1);
 
             const C = LinearAlgebra.dot(A, B) as ComplexType;
             const expected = 4 * 2 + -1 * -2 + 2 * -1;
@@ -350,8 +352,8 @@ describe(`${unitName} unit test (.${testExtension} test file).`, () => {
 
         test('dot(A, A) (auto dot product)', () => {
             const A = new MultiArray([1, 2]);
-            A.array[0][0] = Complex.create(1, 2);
-            A.array[0][1] = Complex.create(3, 4);
+            A.array[MultiArrayStorage.rowColumnIndex(A.dimension, 0, 0)] = Complex.create(1, 2);
+            A.array[MultiArrayStorage.rowColumnIndex(A.dimension, 0, 1)] = Complex.create(3, 4);
 
             const D = LinearAlgebra.dot(A, A) as ComplexType;
             expect(Complex.realToNumber(D)).toBeCloseTo(30);
@@ -373,15 +375,15 @@ describe(`${unitName} unit test (.${testExtension} test file).`, () => {
             ];
             for (let i = 0; i < 3; i++)
                 for (let j = 0; j < 3; j++) {
-                    A.array[i][j] = Complex.create(aVals[i][j]);
-                    B.array[i][j] = Complex.create(bVals[i][j]);
+                    A.array[MultiArrayStorage.rowColumnIndex(A.dimension, i, j)] = Complex.create(aVals[i][j]);
+                    B.array[MultiArrayStorage.rowColumnIndex(B.dimension, i, j)] = Complex.create(bVals[i][j]);
                 }
 
             const C = LinearAlgebra.dot(A, B);
             const expected = new MultiArray([1, 3]);
-            expected.array[0][0] = Complex.create(46);
-            expected.array[0][1] = Complex.create(52);
-            expected.array[0][2] = Complex.create(58);
+            expected.array[MultiArrayStorage.rowColumnIndex(expected.dimension, 0, 0)] = Complex.create(46);
+            expected.array[MultiArrayStorage.rowColumnIndex(expected.dimension, 0, 1)] = Complex.create(52);
+            expected.array[MultiArrayStorage.rowColumnIndex(expected.dimension, 0, 2)] = Complex.create(58);
             expect(MultiArray.toLogical(MathOperation.eq(C, expected) as MultiArray).re !== 0).toBe(true);
         });
 
@@ -400,15 +402,15 @@ describe(`${unitName} unit test (.${testExtension} test file).`, () => {
             ];
             for (let i = 0; i < 3; i++)
                 for (let j = 0; j < 3; j++) {
-                    A.array[i][j] = Complex.create(aVals[i][j]);
-                    B.array[i][j] = Complex.create(bVals[i][j]);
+                    A.array[MultiArrayStorage.rowColumnIndex(A.dimension, i, j)] = Complex.create(aVals[i][j]);
+                    B.array[MultiArrayStorage.rowColumnIndex(B.dimension, i, j)] = Complex.create(bVals[i][j]);
                 }
 
             const D = LinearAlgebra.dot(A, B, Complex.create(2));
             const expected = new MultiArray([3, 1]);
-            expected.array[0][0] = Complex.create(46);
-            expected.array[1][0] = Complex.create(73);
-            expected.array[2][0] = Complex.create(46);
+            expected.array[MultiArrayStorage.rowColumnIndex(expected.dimension, 0, 0)] = Complex.create(46);
+            expected.array[MultiArrayStorage.rowColumnIndex(expected.dimension, 1, 0)] = Complex.create(73);
+            expected.array[MultiArrayStorage.rowColumnIndex(expected.dimension, 2, 0)] = Complex.create(46);
             expect(MultiArray.toLogical(MathOperation.eq(D, expected) as MultiArray).re !== 0).toBe(true);
         });
 
@@ -438,10 +440,10 @@ describe(`${unitName} unit test (.${testExtension} test file).`, () => {
 
             const C = LinearAlgebra.dot(A, B, Complex.create(3));
             const expected = new MultiArray([2, 2]);
-            expected.array[0][0] = Complex.create(4);
-            expected.array[0][1] = Complex.create(24);
-            expected.array[1][0] = Complex.create(60);
-            expected.array[1][1] = Complex.create(112);
+            expected.array[MultiArrayStorage.rowColumnIndex(expected.dimension, 0, 0)] = Complex.create(4);
+            expected.array[MultiArrayStorage.rowColumnIndex(expected.dimension, 0, 1)] = Complex.create(24);
+            expected.array[MultiArrayStorage.rowColumnIndex(expected.dimension, 1, 0)] = Complex.create(60);
+            expected.array[MultiArrayStorage.rowColumnIndex(expected.dimension, 1, 1)] = Complex.create(112);
             expect(MultiArray.toLogical(MathOperation.eq(C, expected) as MultiArray).re !== 0).toBe(true);
         });
     });

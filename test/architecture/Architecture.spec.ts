@@ -1,5 +1,5 @@
 /// <reference types="jest" />
-import { readFileSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import * as ts from 'typescript';
 
@@ -19,6 +19,42 @@ function reductionOwners(source: string): string[] {
 }
 
 describe('Architecture', () => {
+    describe('MultiArray storage boundaries', () => {
+        it('uses canonical linear access and does not reintroduce row-layout kernel adapters', () => {
+            const directory = join(process.cwd(), 'src'),
+                violations: string[] = [];
+            for (const file of readdirSync(directory).filter((name) => name.endsWith('.ts') && !name.endsWith('.spec.ts'))) {
+                const tree = ts.createSourceFile(file, readFileSync(join(directory, file), 'utf8'), ts.ScriptTarget.Latest, true);
+                const visit = (node: ts.Node): void => {
+                    if (ts.isCallExpression(node) && /^MultiArrayStorage\.(rows|replaceRows)$/.test(node.expression.getText(tree))) violations.push(file + ':legacy rows');
+                    if ((file === 'BLAS.ts' || file === 'LAPACK.ts') && ts.isParameter(node) && node.type?.getText(tree).includes('[][]')) violations.push(file + ':nested kernel parameter');
+                    if (
+                        (file === 'BLAS.ts' || file === 'LAPACK.ts') &&
+                        ts.isCallExpression(node) &&
+                        /^(MultiArrayStorage.assignRows|MatrixStorage.fromRows)$/.test(node.expression.getText(tree))
+                    )
+                        violations.push(file + ':kernel packing');
+                    ts.forEachChild(node, visit);
+                };
+                visit(tree);
+            }
+            expect(violations).toEqual([]);
+        });
+
+        it('keeps storage helpers dependent only on reference metadata and out of public entry points', () => {
+            const directory = join(process.cwd(), 'src');
+            const helper = ts.createSourceFile('MultiArrayStorage.ts', readFileSync(join(directory, 'MultiArrayStorage.ts'), 'utf8'), ts.ScriptTarget.Latest, true);
+            const runtimeImports = helper.statements.filter(ts.isImportDeclaration).filter((node) => !node.importClause?.isTypeOnly);
+            expect(runtimeImports.map((node) => node.moduleSpecifier.getText(helper))).toEqual(["'./ArrayReference'"]);
+
+            for (const file of ['lib-core.ts', 'lib.ts', 'runtime.ts', 'runtime-browser.ts', 'runtime-node.ts']) {
+                const tree = ts.createSourceFile(file, readFileSync(join(directory, file), 'utf8'), ts.ScriptTarget.Latest, true);
+                const exports = tree.statements.filter(ts.isExportDeclaration).map((node) => node.moduleSpecifier?.getText(tree));
+                expect(exports).not.toContain("'./MultiArrayStorage'");
+            }
+        });
+    });
+
     describe('Interpreter evaluation boundaries', () => {
         it('Should keep all Context and Interpreter return-list reductions inside named helper boundaries.', () => {
             const interpreterSource = readFileSync(join(process.cwd(), 'src', 'Interpreter.ts'), 'utf8');

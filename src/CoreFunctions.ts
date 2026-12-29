@@ -1,3 +1,4 @@
+import { MatrixStorage } from './MatrixStorage';
 import { CharString } from './CharString';
 import { Complex, ComplexType } from './Complex';
 import { type ElementType, MultiArray } from './MultiArray';
@@ -13,6 +14,7 @@ import { optionalRuntimeExpressionValue, runtimeExpressionValue } from './Expres
 import { RuntimeEquality } from './RuntimeEquality';
 import { RuntimeValue } from './RuntimeValue';
 import { LAPACK } from './LAPACK';
+import { MultiArrayStorage } from './MultiArrayStorage';
 
 /**
  * Core MATLAB/Octave built-ins that are independent of heavy numerical
@@ -330,8 +332,9 @@ abstract class CoreFunctions {
             const row = rows[k] - 1;
             const column = columns[k] - 1;
             const value = values[k];
-            const current = result.array[row][column];
-            result.array[row][column] = !unique && Complex.isInstanceOf(current) && Complex.isInstanceOf(value) ? Complex.add(current, value) : RuntimeValue.copy(value);
+            const current = result.array[MultiArrayStorage.rowColumnIndex(result.dimension, row, column)];
+            result.array[MultiArrayStorage.rowColumnIndex(result.dimension, row, column)] =
+                !unique && Complex.isInstanceOf(current) && Complex.isInstanceOf(value) ? Complex.add(current, value) : RuntimeValue.copy(value);
         }
         MultiArray.setType(result);
         return MultiArray.MultiArrayToScalar(result);
@@ -489,11 +492,11 @@ abstract class CoreFunctions {
             }
             if (X.dimension.length === 2 && elements.every(CharString.isChar)) {
                 const result = MultiArray.toColumnVector(
-                    X.array.map(
+                    MultiArrayStorage.mapRows(
+                        X,
                         (row) =>
                             new CharString(
-                                row
-                                    .map((value) => (value as CharString).str)
+                                MultiArrayStorage.mapVector(row, (value) => (value as CharString).str)
                                     .join('')
                                     .trimEnd(),
                                 "'",
@@ -534,7 +537,7 @@ abstract class CoreFunctions {
         for (let i = 0; i < rows.length; i++) {
             const quote = rows[i][0]?.quote ?? "'";
             for (let j = 0; j < width; j++) {
-                result.array[i][j] = rows[i][j] ?? CharString.create(' ', quote);
+                result.array[MultiArrayStorage.rowColumnIndex(result.dimension, i, j)] = rows[i][j] ?? CharString.create(' ', quote);
             }
         }
         MultiArray.setType(result);
@@ -575,7 +578,7 @@ abstract class CoreFunctions {
             return [[CoreFunctions.charElement(value)]];
         }
         if (MultiArray.isInstanceOf(value) && !value.isCell && value.dimension.length === 2) {
-            return value.array.map((row) => row.map((element) => CoreFunctions.charElement(element)));
+            return MultiArrayStorage.mapRows(value, (row) => MultiArrayStorage.mapVector(row, (element) => CoreFunctions.charElement(element)));
         }
         const cellStringElements = CoreFunctions.cellStringElements(value);
         if (cellStringElements.accepted) {
@@ -615,7 +618,7 @@ abstract class CoreFunctions {
         }
         if (MultiArray.isInstanceOf(X) && !X.isCell) {
             const result = new MultiArray(X.dimension);
-            result.array = X.array.map((row) => row.map((element) => CoreFunctions.doubleElement(element)));
+            result.array = MultiArrayStorage.mapRowOrder(X, (_value, _column, _row, _rowIndex) => ((element) => CoreFunctions.doubleElement(element))(_value));
             result.type = MultiArray.linearLength(result) === 0 ? Complex.REAL : result.type;
             if (MultiArray.linearLength(result) > 0) {
                 MultiArray.setType(result);
@@ -727,7 +730,7 @@ abstract class CoreFunctions {
         }
         if (MultiArray.isInstanceOf(X) && !X.isCell) {
             const result = new MultiArray(X.dimension);
-            result.array = X.array.map((row) => row.map((element) => CoreFunctions.logicalElement(element)));
+            result.array = MultiArrayStorage.mapRowOrder(X, (_value, _column, _row, _rowIndex) => ((element) => CoreFunctions.logicalElement(element))(_value));
             result.type = Complex.LOGICAL;
             if (MultiArray.linearLength(result) > 0) {
                 MultiArray.setType(result);
@@ -780,7 +783,9 @@ abstract class CoreFunctions {
         }
         if (MultiArray.isInstanceOf(X) && !X.isCell) {
             const result = new MultiArray(X.dimension);
-            result.array = X.array.map((row) => row.map((element) => (predicate(CoreFunctions.numericClassificationElement(name, element)) ? Complex.true() : Complex.false())));
+            result.array = MultiArrayStorage.mapRowOrder(X, (_value, _column, _row, _rowIndex) =>
+                ((element) => (predicate(CoreFunctions.numericClassificationElement(name, element)) ? Complex.true() : Complex.false()))(_value),
+            );
             result.type = Complex.LOGICAL;
             return MultiArray.MultiArrayToScalar(result);
         }
@@ -1160,7 +1165,7 @@ abstract class CoreFunctions {
             const structureSubscript = MultiArray.linearIndexToSubscript(structureDimensions, elementIndex);
             for (let fieldIndex = 0; fieldIndex < fields.length; fieldIndex++) {
                 const [row, column] = MultiArray.subscriptToMultiArrayRowColumn(result.dimension, [fieldIndex + 1, ...structureSubscript]);
-                result.array[row][column] = RuntimeValue.copy(elements[elementIndex].field[fields[fieldIndex]]);
+                result.array[MultiArrayStorage.rowColumnIndex(result.dimension, row, column)] = RuntimeValue.copy(elements[elementIndex].field[fields[fieldIndex]]);
             }
         }
         MultiArray.setType(result);
@@ -1209,10 +1214,12 @@ abstract class CoreFunctions {
                     }
                 }
                 const [cellRow, cellColumn] = MultiArray.subscriptToMultiArrayRowColumn(cellArray.dimension, cellSubscript.slice(0, cellArray.dimension.length));
-                structure.field[fieldNames[fieldIndex]] = RuntimeValue.copy(cellArray.array[cellRow][cellColumn]) as StructureFieldValue;
+                structure.field[fieldNames[fieldIndex]] = RuntimeValue.copy(
+                    cellArray.array[MultiArrayStorage.rowColumnIndex(cellArray.dimension, cellRow, cellColumn)],
+                ) as StructureFieldValue;
             }
             const [row, column] = MultiArray.linearIndexToMultiArrayRowColumn(result.dimension[0], result.dimension[1], resultIndex);
-            result.array[row][column] = structure;
+            result.array[MultiArrayStorage.rowColumnIndex(result.dimension, row, column)] = structure;
         }
         MultiArray.setType(result);
         return MultiArray.MultiArrayToScalar(result);
@@ -1561,8 +1568,7 @@ abstract class CoreFunctions {
                 const subscript = baseSubscript.slice();
                 subscript[dim] = index + 1;
                 const linearIndex = MultiArray.subscriptToLinearIndex(MA.dimension, subscript);
-                const [row, column] = MultiArray.linearIndexToMultiArrayRowColumn(MA.dimension[0], MA.dimension[1], linearIndex);
-                return { index, value: MA.array[row][column] as ComplexType };
+                return { index, value: MultiArrayStorage.getLinear(MA, linearIndex) as ComplexType };
             }).sort((left, right) => {
                 if (Complex.toBoolean(Complex.eq(left.value, right.value))) {
                     return left.index - right.index;
@@ -1574,9 +1580,8 @@ abstract class CoreFunctions {
                 const subscript = baseSubscript.slice();
                 subscript[dim] = index + 1;
                 const linearIndex = MultiArray.subscriptToLinearIndex(MA.dimension, subscript);
-                const [row, column] = MultiArray.linearIndexToMultiArrayRowColumn(MA.dimension[0], MA.dimension[1], linearIndex);
-                sorted.array[row][column] = slice[index].value;
-                indices.array[row][column] = Complex.create(slice[index].index + 1);
+                MultiArrayStorage.setLinear(sorted, linearIndex, slice[index].value);
+                MultiArrayStorage.setLinear(indices, linearIndex, Complex.create(slice[index].index + 1));
             }
         }
         MultiArray.setType(sorted);
@@ -1623,11 +1628,14 @@ abstract class CoreFunctions {
                 }
                 const ind = MultiArray.scalarToMultiArray(IND);
                 const result = new MultiArray(ind.dimension);
-                const subscript = ind.array.map((row) => row.map((value) => MultiArray.ind2subNumber(dims, Complex.realToNumber(value as ComplexType))));
+                const subscript = {
+                    array: MultiArrayStorage.mapRowOrder(ind, (value) => MultiArray.ind2subNumber(dims, Complex.realToNumber(value as ComplexType))),
+                    dimension: ind.dimension,
+                };
                 if (index === evaluated.length - 1 && lenghtGreater) {
-                    result.array = subscript.map((row) => row.map((value) => Complex.create(value[evaluated.length])));
+                    result.array = MultiArrayStorage.mapRowOrder(subscript, (value) => Complex.create(value[evaluated.length]));
                 } else {
-                    result.array = subscript.map((row) => row.map((value) => Complex.create(value[index])));
+                    result.array = MultiArrayStorage.mapRowOrder(subscript, (value) => Complex.create(value[index]));
                 }
                 result.type = Complex.REAL;
                 return AST.requireStrictNodeExpr(MultiArray.MultiArrayToScalar(result), 'ind2sub output');
@@ -1669,13 +1677,9 @@ abstract class CoreFunctions {
         MultiArray.appendSingletonTail(dims, subscript.length);
         const result = new MultiArray(subscript[0].dimension);
         for (let n = 0; n < MultiArray.linearLength(subscript[0]); n++) {
-            const subscriptN = subscript.map((s) => {
-                const [i, j] = MultiArray.linearIndexToMultiArrayRowColumn(s.dimension[0], s.dimension[1], n);
-                return s.array[i][j] as ComplexType;
-            });
+            const subscriptN = subscript.map((s) => MultiArrayStorage.getLinear(s, n) as ComplexType);
             const index = MultiArray.parseSubscript(dims, subscriptN, 'index ');
-            const [p, q] = MultiArray.linearIndexToMultiArrayRowColumn(result.dimension[0], result.dimension[1], n);
-            result.array[p][q] = Complex.create(index + 1);
+            MultiArrayStorage.setLinear(result, n, Complex.create(index + 1));
         }
         return MultiArray.MultiArrayToScalar(result);
     };
@@ -1716,7 +1720,11 @@ abstract class CoreFunctions {
         const sizeDim = RuntimeValue.dimensions(M);
         if (DIM.length === 0) {
             const result = new MultiArray([1, sizeDim.length]);
-            result.array[0] = sizeDim.map((d) => Complex.create(d));
+            MultiArrayStorage.writeRow(
+                result,
+                0,
+                sizeDim.map((d) => Complex.create(d)),
+            );
             result.type = Complex.REAL;
             return result;
         } else {
@@ -1731,7 +1739,11 @@ abstract class CoreFunctions {
                     : DIM.map((dim) => parseDimensionArgument(dim));
             MultiArray.appendSingletonTail(sizeDim, Math.max(...dims));
             const result = new MultiArray([1, dims.length]);
-            result.array[0] = dims.map((dim: number) => Complex.create(sizeDim[dim - 1]));
+            MultiArrayStorage.writeRow(
+                result,
+                0,
+                dims.map((dim: number) => Complex.create(sizeDim[dim - 1])),
+            );
             result.type = Complex.REAL;
             return MultiArray.MultiArrayToScalar(result);
         }
@@ -1834,11 +1846,11 @@ abstract class CoreFunctions {
         const result = new MultiArray([start.length, Complex.realToNumber(n as ComplexType)]);
         for (let i = 0; i < start.length; i++) {
             const delta = Complex.rdiv(Complex.sub(end[i], start[i]), Complex.sub(n as ComplexType, Complex.one()));
-            result.array[i][0] = start[i];
+            result.array[MultiArrayStorage.rowColumnIndex(result.dimension, i, 0)] = start[i];
             for (let j = 1; j < Complex.realToNumber(n as ComplexType) - 1; j++) {
-                result.array[i][j] = Complex.add(start[i], Complex.mul(Complex.create(j), delta));
+                result.array[MultiArrayStorage.rowColumnIndex(result.dimension, i, j)] = Complex.add(start[i], Complex.mul(Complex.create(j), delta));
             }
-            result.array[i][Complex.realToNumber(n as ComplexType) - 1] = end[i];
+            result.array[MultiArrayStorage.rowColumnIndex(result.dimension, i, Complex.realToNumber(n as ComplexType) - 1)] = end[i];
         }
         return MultiArray.MultiArrayToScalar(result);
     };
@@ -1915,11 +1927,11 @@ abstract class CoreFunctions {
                 end[i] = Complex.log10(Complex.pi());
             }
             const delta = Complex.rdiv(Complex.sub(end[i], start[i]), Complex.sub(n as ComplexType, Complex.one()));
-            result.array[i][0] = Complex.power(Complex.create(10), start[i]);
+            result.array[MultiArrayStorage.rowColumnIndex(result.dimension, i, 0)] = Complex.power(Complex.create(10), start[i]);
             for (let j = 1; j < Complex.realToNumber(n as ComplexType) - 1; j++) {
-                result.array[i][j] = Complex.power(Complex.create(10), Complex.add(start[i], Complex.mul(Complex.create(j), delta)));
+                result.array[MultiArrayStorage.rowColumnIndex(result.dimension, i, j)] = Complex.power(Complex.create(10), Complex.add(start[i], Complex.mul(Complex.create(j), delta)));
             }
-            result.array[i][Complex.realToNumber(n as ComplexType) - 1] = Complex.power(Complex.create(10), end[i]);
+            result.array[MultiArrayStorage.rowColumnIndex(result.dimension, i, Complex.realToNumber(n as ComplexType) - 1)] = Complex.power(Complex.create(10), end[i]);
         }
         return MultiArray.MultiArrayToScalar(result) as MultiArray | ComplexType;
     };
@@ -1958,21 +1970,21 @@ abstract class CoreFunctions {
             const result = evaluated.length > 2 ? new MultiArray([args[1].length, args[0].length, args[2].length]) : new MultiArray([args[1].length, args[0].length]);
             switch (index) {
                 case 0:
-                    for (let i = 0; i < result.array.length; i++) {
-                        result.array[i] = args[0];
+                    for (let i = 0; i < MultiArrayStorage.rowCount(result); i++) {
+                        MultiArrayStorage.writeRow(result, i, args[0]);
                     }
                     break;
                 case 1:
-                    for (let p = 0; p < result.array.length; p += result.dimension[0]) {
+                    for (let p = 0; p < MultiArrayStorage.rowCount(result); p += result.dimension[0]) {
                         for (let i = 0; i < result.dimension[0]; i++) {
-                            result.array[p + i] = new Array(result.dimension[1]).fill(args[1][i]);
+                            MultiArrayStorage.writeRow(result, p + i, new Array(result.dimension[1]).fill(args[1][i]));
                         }
                     }
                     break;
                 case 2:
-                    for (let p = 0, n = 0; p < result.array.length; p += result.dimension[0], n++) {
+                    for (let p = 0, n = 0; p < MultiArrayStorage.rowCount(result); p += result.dimension[0], n++) {
                         for (let i = 0; i < result.dimension[0]; i++) {
-                            result.array[p + i] = new Array(result.dimension[1]).fill(args[2][n]);
+                            MultiArrayStorage.writeRow(result, p + i, new Array(result.dimension[1]).fill(args[2][n]));
                         }
                     }
                     break;
@@ -2084,9 +2096,8 @@ abstract class CoreFunctions {
             const resultSubscript = MultiArray.linearIndexToSubscript(result.dimension, resultIndex);
             const sourceSubscript = resultSubscript.map((subscript, index) => ((subscript - 1) % sourceDimensions[index]) + 1);
             const sourceLinear = MultiArray.subscriptToLinearIndex(sourceDimensions, sourceSubscript);
-            const [sourceRow, sourceColumn] = MultiArray.linearIndexToMultiArrayRowColumn(A.dimension[0], A.dimension[1], sourceLinear);
             const [resultRow, resultColumn] = MultiArray.linearIndexToMultiArrayRowColumn(result.dimension[0], result.dimension[1], resultIndex);
-            result.array[resultRow][resultColumn] = RuntimeValue.copy(A.array[sourceRow][sourceColumn]);
+            result.array[MultiArrayStorage.rowColumnIndex(result.dimension, resultRow, resultColumn)] = RuntimeValue.copy(MultiArrayStorage.getLinear(A, sourceLinear));
         }
         result.isCell = true;
         return result;
@@ -2221,7 +2232,9 @@ abstract class CoreFunctions {
             resultSubscript[dimension - 1] = sourceDimensions[dimension - 1] - sourceSubscript[dimension - 1] + 1;
             const [sourceRow, sourceColumn] = MultiArray.linearIndexToMultiArrayRowColumn(source.dimension[0], source.dimension[1], sourceIndex);
             const [resultRow, resultColumn] = MultiArray.subscriptToMultiArrayRowColumn(result.dimension, resultSubscript);
-            result.array[resultRow][resultColumn] = RuntimeValue.copy(source.array[sourceRow][sourceColumn]);
+            result.array[MultiArrayStorage.rowColumnIndex(result.dimension, resultRow, resultColumn)] = RuntimeValue.copy(
+                source.array[MultiArrayStorage.rowColumnIndex(source.dimension, sourceRow, sourceColumn)],
+            );
         }
         result.isCell = source.isCell;
         result.type = source.type;
@@ -2270,7 +2283,9 @@ abstract class CoreFunctions {
             }
             const [sourceRow, sourceColumn] = MultiArray.linearIndexToMultiArrayRowColumn(source.dimension[0], source.dimension[1], sourceIndex);
             const [resultRow, resultColumn] = MultiArray.subscriptToMultiArrayRowColumn(result.dimension, resultSubscript);
-            result.array[resultRow][resultColumn] = RuntimeValue.copy(source.array[sourceRow][sourceColumn]);
+            result.array[MultiArrayStorage.rowColumnIndex(result.dimension, resultRow, resultColumn)] = RuntimeValue.copy(
+                source.array[MultiArrayStorage.rowColumnIndex(source.dimension, sourceRow, sourceColumn)],
+            );
         }
         result.isCell = source.isCell;
         result.type = source.type;
@@ -2324,9 +2339,8 @@ abstract class CoreFunctions {
                 sourceSubscript[axis - 1] = resultSubscript[resultAxis] ?? 1;
             });
             const sourceLinear = MultiArray.subscriptToLinearIndex(sourceDimensions, sourceSubscript);
-            const [sourceRow, sourceColumn] = MultiArray.linearIndexToMultiArrayRowColumn(source.dimension[0], source.dimension[1], sourceLinear);
             const [resultRow, resultColumn] = MultiArray.linearIndexToMultiArrayRowColumn(result.dimension[0], result.dimension[1], resultIndex);
-            result.array[resultRow][resultColumn] = RuntimeValue.copy(source.array[sourceRow][sourceColumn]);
+            result.array[MultiArrayStorage.rowColumnIndex(result.dimension, resultRow, resultColumn)] = RuntimeValue.copy(MultiArrayStorage.getLinear(source, sourceLinear));
         }
         result.isCell = source.isCell;
         result.type = source.type;
@@ -2429,7 +2443,9 @@ abstract class CoreFunctions {
             });
             const [sourceRow, sourceColumn] = MultiArray.linearIndexToMultiArrayRowColumn(source.dimension[0], source.dimension[1], sourceIndex);
             const [resultRow, resultColumn] = MultiArray.subscriptToMultiArrayRowColumn(result.dimension, resultSubscript);
-            result.array[resultRow][resultColumn] = RuntimeValue.copy(source.array[sourceRow][sourceColumn]);
+            result.array[MultiArrayStorage.rowColumnIndex(result.dimension, resultRow, resultColumn)] = RuntimeValue.copy(
+                source.array[MultiArrayStorage.rowColumnIndex(source.dimension, sourceRow, sourceColumn)],
+            );
         }
         result.isCell = source.isCell;
         result.type = source.type;
@@ -2590,7 +2606,7 @@ abstract class CoreFunctions {
         const result = new MultiArray(dims);
         for (let n = 0; n < MultiArray.linearLength(result); n++) {
             const [i, j] = MultiArray.linearIndexToMultiArrayRowColumn(result.dimension[0], result.dimension[1], n);
-            result.array[i][j] = fillFunction(n);
+            result.array[MultiArrayStorage.rowColumnIndex(result.dimension, i, j)] = fillFunction(n);
         }
         MultiArray.setType(result);
         return MultiArray.MultiArrayToScalar(result);
@@ -2751,7 +2767,9 @@ abstract class CoreFunctions {
             const result = new MultiArray(source.dimension, undefined, true);
             for (let index = 0; index < MultiArray.linearLength(source); index++) {
                 const [row, column] = MultiArray.linearIndexToMultiArrayRowColumn(source.dimension[0], source.dimension[1], index);
-                result.array[row][column] = RuntimeValue.copy(source.array[row][column]);
+                result.array[MultiArrayStorage.rowColumnIndex(result.dimension, row, column)] = RuntimeValue.copy(
+                    source.array[MultiArrayStorage.rowColumnIndex(source.dimension, row, column)],
+                );
             }
             result.isCell = true;
             return result;
@@ -2776,11 +2794,13 @@ abstract class CoreFunctions {
                 const sourceLinear = MultiArray.subscriptToLinearIndex(sourceDimensions, sourceSubscript);
                 const [sourceRow, sourceColumn] = MultiArray.linearIndexToMultiArrayRowColumn(source.dimension[0], source.dimension[1], sourceLinear);
                 const [sliceRow, sliceColumn] = MultiArray.linearIndexToMultiArrayRowColumn(cellValue.dimension[0], cellValue.dimension[1], sliceIndex);
-                cellValue.array[sliceRow][sliceColumn] = RuntimeValue.copy(source.array[sourceRow][sourceColumn]);
+                cellValue.array[MultiArrayStorage.rowColumnIndex(cellValue.dimension, sliceRow, sliceColumn)] = RuntimeValue.copy(
+                    source.array[MultiArrayStorage.rowColumnIndex(source.dimension, sourceRow, sourceColumn)],
+                );
             }
             MultiArray.setType(cellValue);
             const [row, column] = MultiArray.linearIndexToMultiArrayRowColumn(result.dimension[0], result.dimension[1], resultIndex);
-            result.array[row][column] = source.isCell ? cellValue : MultiArray.MultiArrayToScalar(cellValue);
+            result.array[MultiArrayStorage.rowColumnIndex(result.dimension, row, column)] = source.isCell ? cellValue : MultiArray.MultiArrayToScalar(cellValue);
         }
         result.isCell = true;
         return result;
@@ -2828,8 +2848,7 @@ abstract class CoreFunctions {
         MultiArray.appendSingletonTail(cellDimensions, rank);
         const axisBlockSizes = cellDimensions.map((length) => new Array<number | undefined>(length));
         for (let index = 0; index < MultiArray.linearLength(cellArray); index++) {
-            const [row, column] = MultiArray.linearIndexToMultiArrayRowColumn(cellArray.dimension[0], cellArray.dimension[1], index);
-            const block = CoreFunctions.cell2matBlock(cellArray.array[row][column]);
+            const block = CoreFunctions.cell2matBlock(MultiArrayStorage.getLinear(cellArray, index));
             blocks[index] = block;
             const blockDimensions = block.dimension.slice();
             MultiArray.appendSingletonTail(blockDimensions, rank);
@@ -2870,7 +2889,9 @@ abstract class CoreFunctions {
                 const resultSubscript = blockSubscript.map((subscript, axis) => offsets[axis][cellSubscript[axis] - 1] + subscript);
                 const [sourceRow, sourceColumn] = MultiArray.linearIndexToMultiArrayRowColumn(block.dimension[0], block.dimension[1], blockIndex);
                 const [resultRow, resultColumn] = MultiArray.subscriptToMultiArrayRowColumn(result.dimension, resultSubscript);
-                result.array[resultRow][resultColumn] = RuntimeValue.copy(block.array[sourceRow][sourceColumn]);
+                result.array[MultiArrayStorage.rowColumnIndex(result.dimension, resultRow, resultColumn)] = RuntimeValue.copy(
+                    block.array[MultiArrayStorage.rowColumnIndex(block.dimension, sourceRow, sourceColumn)],
+                );
             }
         }
         MultiArray.setType(result);
@@ -2920,13 +2941,12 @@ abstract class CoreFunctions {
                 const blockSubscript = MultiArray.linearIndexToSubscript(block.dimension, blockIndex);
                 const sourceSubscript = blockSubscript.map((subscript, index) => offsets[index][resultSubscript[index] - 1] + subscript);
                 const sourceLinear = MultiArray.subscriptToLinearIndex(source.dimension, sourceSubscript);
-                const [sourceRow, sourceColumn] = MultiArray.linearIndexToMultiArrayRowColumn(source.dimension[0], source.dimension[1], sourceLinear);
                 const [blockRow, blockColumn] = MultiArray.linearIndexToMultiArrayRowColumn(block.dimension[0], block.dimension[1], blockIndex);
-                block.array[blockRow][blockColumn] = RuntimeValue.copy(source.array[sourceRow][sourceColumn]);
+                block.array[MultiArrayStorage.rowColumnIndex(block.dimension, blockRow, blockColumn)] = RuntimeValue.copy(MultiArrayStorage.getLinear(source, sourceLinear));
             }
             MultiArray.setType(block);
             const [row, column] = MultiArray.linearIndexToMultiArrayRowColumn(result.dimension[0], result.dimension[1], resultIndex);
-            result.array[row][column] = MultiArray.MultiArrayToScalar(block);
+            result.array[MultiArrayStorage.rowColumnIndex(result.dimension, row, column)] = MultiArray.MultiArrayToScalar(block);
         }
         result.isCell = true;
         return result;
@@ -3284,11 +3304,11 @@ abstract class CoreFunctions {
                 right[axis]++;
                 const [li, lj] = MultiArray.subscriptToMultiArrayRowColumn(source.dimension, left);
                 const [ri, rj] = MultiArray.subscriptToMultiArrayRowColumn(source.dimension, right);
-                const a = source.array[li][lj],
-                    b = source.array[ri][rj];
+                const a = source.array[MultiArrayStorage.rowColumnIndex(source.dimension, li, lj)],
+                    b = source.array[MultiArrayStorage.rowColumnIndex(source.dimension, ri, rj)];
                 if (!Complex.isInstanceOf(a) || !Complex.isInstanceOf(b)) throw new EvalError('diff: input must be numeric or logical.');
                 const [i, j] = MultiArray.linearIndexToMultiArrayRowColumn(shape[0], shape[1], index);
-                result.array[i][j] = Complex.sub(b, a);
+                result.array[MultiArrayStorage.rowColumnIndex(result.dimension, i, j)] = Complex.sub(b, a);
             }
             MultiArray.setType(result);
             source = result;
@@ -3411,7 +3431,7 @@ abstract class CoreFunctions {
         const counts = MultiArray.scalarToMultiArray(CoreFunctions.numericReductionLine('sum', valid, axis, false));
         const result = MultiArray.rawMapLinearIndex(totals, (total, index) => {
             const [i, j] = MultiArray.linearIndexToMultiArrayRowColumn(totals.dimension[0], totals.dimension[1], index);
-            const count = counts.array[i][j];
+            const count = counts.array[MultiArrayStorage.rowColumnIndex(counts.dimension, i, j)];
             if (!Complex.isInstanceOf(total) || !Complex.isInstanceOf(count)) throw new EvalError('Invalid mean reduction result.');
             return Complex.realIsZero(count) ? Complex.NaN_0() : Complex.rdiv(total, count);
         });
@@ -3630,14 +3650,12 @@ abstract class CoreFunctions {
             for (let k = 0; k < (source.dimension[axis] ?? 1); k++) {
                 if (axis < source.dimension.length) subs[axis] = k + 1;
                 const linear = MultiArray.subscriptToLinearIndex(source.dimension, subs);
-                const [row, column] = MultiArray.linearIndexToMultiArrayRowColumn(source.dimension[0], source.dimension[1], linear);
-                const value = source.array[row][column];
+                const value = MultiArrayStorage.getLinear(source, linear);
                 if (!Complex.isInstanceOf(value)) throw new EvalError(`${name}: input must be numeric or logical.`);
                 values.push(value);
             }
             const [variance, mean] = weights ? CoreFunctions.weightedDispersionLine(values, weights, omitNaN) : CoreFunctions.dispersionLine(values, population, omitNaN);
-            const [row, column] = MultiArray.linearIndexToMultiArrayRowColumn(shape[0], shape[1], index);
-            means.array[row][column] = mean;
+            MultiArrayStorage.setLinear(means, index, mean);
             return name === 'std' && !Complex.realIsNaN(variance) ? Complex.sqrt(variance) : variance;
         });
         MultiArray.setType(result);
@@ -3767,7 +3785,7 @@ abstract class CoreFunctions {
             const result = new MultiArray(targetDimensions);
             for (let index = 0; index < length; index++) {
                 const [row, column] = MultiArray.linearIndexToMultiArrayRowColumn(result.dimension[0], result.dimension[1], index);
-                result.array[row][column] = structureAt(index);
+                result.array[MultiArrayStorage.rowColumnIndex(result.dimension, row, column)] = structureAt(index);
             }
             MultiArray.setType(result);
             return result;
@@ -3875,7 +3893,7 @@ abstract class CoreFunctions {
         for (let column = 0; column < matrix.dimension[1]; column++) {
             let sum = 0;
             for (let row = 0; row < matrix.dimension[0]; row++) {
-                sum += Complex.realToNumber(Complex.abs(matrix.array[row][column] as ComplexType));
+                sum += Complex.realToNumber(Complex.abs(matrix.array[MultiArrayStorage.rowColumnIndex(matrix.dimension, row, column)] as ComplexType));
             }
             max = Math.max(max, sum);
         }
@@ -3887,7 +3905,7 @@ abstract class CoreFunctions {
         for (let row = 0; row < matrix.dimension[0]; row++) {
             let sum = 0;
             for (let column = 0; column < matrix.dimension[1]; column++) {
-                sum += Complex.realToNumber(Complex.abs(matrix.array[row][column] as ComplexType));
+                sum += Complex.realToNumber(Complex.abs(matrix.array[MultiArrayStorage.rowColumnIndex(matrix.dimension, row, column)] as ComplexType));
             }
             max = Math.max(max, sum);
         }
@@ -3896,15 +3914,21 @@ abstract class CoreFunctions {
 
     private static readonly matrixNorm2 = (matrix: MultiArray): ComplexType => {
         const columns = matrix.dimension[1];
-        const gram: ComplexType[][] = Array.from({ length: columns }, () => Array.from({ length: columns }, () => Complex.zero()));
+        const gram = MatrixStorage.create(columns, columns, () => Complex.zero());
         for (let column = 0; column < columns; column++) {
             for (let otherColumn = column; otherColumn < columns; otherColumn++) {
                 let sum = Complex.zero();
                 for (let row = 0; row < matrix.dimension[0]; row++) {
-                    sum = Complex.add(sum, Complex.mul(Complex.conj(matrix.array[row][column] as ComplexType), matrix.array[row][otherColumn] as ComplexType));
+                    sum = Complex.add(
+                        sum,
+                        Complex.mul(
+                            Complex.conj(matrix.array[MultiArrayStorage.rowColumnIndex(matrix.dimension, row, column)] as ComplexType),
+                            matrix.array[MultiArrayStorage.rowColumnIndex(matrix.dimension, row, otherColumn)] as ComplexType,
+                        ),
+                    );
                 }
-                gram[column][otherColumn] = sum;
-                gram[otherColumn][column] = column === otherColumn ? sum : Complex.conj(sum);
+                gram.data[column + otherColumn * columns] = sum;
+                gram.data[otherColumn + column * columns] = column === otherColumn ? sum : Complex.conj(sum);
             }
         }
         const { D } = LAPACK.jacobi_symmetric_hermitian(gram, 1000, 1e-14);

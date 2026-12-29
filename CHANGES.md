@@ -5,6 +5,54 @@ project adheres to [Semantic Versioning](http://semver.org/).
 
 ## Unreleased
 
+## 3.0.0
+
+- **Breaking:** replace the nested row-based `MultiArray.array` representation
+  with one generic JavaScript Array in canonical column-major order. The first
+  dimension varies fastest and pages occupy consecutive linear segments.
+  Consumers of `array[row][column]` must use linear positions or explicit
+  descriptors. Keep the number and decimal backends, arbitrary precision,
+  heterogeneous payloads and the approved copy and sharing contracts.
+
+- **Breaking:** pass borrowed `VectorRef` row descriptors to `rawMap` callbacks
+  instead of row Arrays. Adapt BLAS, LAPACK and matrix multiplication to direct
+  canonical storage through offsets, increments and leading dimensions, without
+  mandatory row-layout packing. Preserve characterized callback visitation and
+  side-effect order.
+
+- Separate matrix and cell literal syntax from materialized runtime arrays with
+  `NodeArrayLiteral`. Preserve evaluation, assignment-target, textual and
+  MathML behavior, including the historical empty-initial-row and `omitOutput`
+  cases.
+
+- **Breaking:** remove the hidden alternate page pitch and reject overwide row
+  imports with a positive first dimension, independently of rank. Validate
+  incrementally against live dimensions, including sparse extensions, while
+  preserving prior writes, payload copy effects and exception precedence.
+  Retain independent row extents and characterize the remaining historical
+  divergences separately.
+
+- Preserve RuntimeValueCodec version 1, its external row/page wire order and
+  lossless-decimal decisions. Add independent multidimensional storage
+  invariants and characterization tests for public storage, callbacks and
+  irregular imports on both numeric backends.
+
+- Filter explicit type-only dependencies in Madge while retaining checks for
+  value dependency cycles. Test the actual CLI with a witness module so parser
+  failures cannot pass as successful type-edge filtering.
+
+- Correct API-reference generation to honor selected reexports and local
+  aliases, excluding internal helpers while preserving public alias targets.
+  Add independent generator tests and refresh storage comments and API docs.
+
+- Update development dependencies within their declared semver ranges,
+  including TypeScript ESLint integrations, AJV, the Jest ESLint plugin,
+  globals, node-html-parser, ts-jest and the webpack toolchain.
+
+- Adapt benchmark inputs and numeric checks to canonical linear storage,
+  preserving independent reference calculations and the codec's external wire
+  order.
+
 ## 2.11.0
 
 - Add single-output polyfit(X,Y,n) for finite vector observations and a

@@ -1,4 +1,5 @@
 /// <reference types="jest" />
+import { MultiArrayStorage } from './MultiArrayStorage';
 import path from 'node:path';
 import { Complex } from './Complex';
 import { MultiArray } from './MultiArray';
@@ -56,8 +57,8 @@ describe(`${unitName} unit test (.${testExtension} test file).`, () => {
             Structure.setNewField(structure, ['branch', 'leaf'], value);
 
             const branch = structure.field.branch as MultiArray;
-            expect(Structure.getField(branch.array[0][0], ['leaf'])).toEqual(value);
-            expect(Structure.getField(branch.array[0][1], ['leaf'])).toEqual(value);
+            expect(Structure.getField(branch.array[MultiArrayStorage.rowColumnIndex(branch.dimension, 0, 0)], ['leaf'])).toEqual(value);
+            expect(Structure.getField(branch.array[MultiArrayStorage.rowColumnIndex(branch.dimension, 0, 1)], ['leaf'])).toEqual(value);
             expect(Structure.fieldNames(branch)).toEqual(['id', 'leaf']);
         });
 
@@ -72,8 +73,8 @@ describe(`${unitName} unit test (.${testExtension} test file).`, () => {
 
             Structure.setEmptyField(array, 'name');
 
-            expect(Structure.getField(array.array[0][0], ['name'])).toEqual(MultiArray.emptyArray());
-            expect(Structure.getField(array.array[1][0], ['name'])).toEqual(MultiArray.emptyArray());
+            expect(Structure.getField(array.array[MultiArrayStorage.rowColumnIndex(array.dimension, 0, 0)], ['name'])).toEqual(MultiArray.emptyArray());
+            expect(Structure.getField(array.array[MultiArrayStorage.rowColumnIndex(array.dimension, 1, 0)], ['name'])).toEqual(MultiArray.emptyArray());
         });
 
         it('Should expose structure array elements, field names, and field tests.', () => {

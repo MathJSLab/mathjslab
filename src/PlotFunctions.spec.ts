@@ -13,6 +13,12 @@ const execute = (interpreter: Interpreter, source: string): PlotOutputRequest[] 
 };
 
 describe('Session-owned plotting builtins', () => {
+    test('retains first-row selection for the legacy multidimensional complex plot input', () => {
+        const plots = execute(Interpreter.Create(), 'plot3(reshape([1+i,2+2i,3+3i,4+4i],1,2,2))');
+        expect(plots).toHaveLength(1);
+        expect(plots[0]!.data[0]).toMatchObject({ x: [1, 2], y: [1, 2], z: [1, 2] });
+    });
+
     test.each(['number', 'decimal'] as const)('prepares all plot descriptors in a %s session without changing live values', async (engine) => {
         const runtime = createInProcessMathJSLabRuntime({ host: { request: async () => ({}) } });
         const session = await runtime.createSession({ numeric: { engine } });

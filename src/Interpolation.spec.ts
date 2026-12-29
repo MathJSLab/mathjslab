@@ -1,3 +1,4 @@
+import { MultiArrayStorage } from './MultiArrayStorage';
 import { Complex } from './Complex';
 import { Interpolation } from './Interpolation';
 import { MultiArray } from './MultiArray';
@@ -103,7 +104,7 @@ describe('interp1 linear vector subset', () => {
         const v = MultiArray.toRowVector([Complex.create(7), Complex.one()]);
         const result = Interpolation.interp1(x, v, Complex.create(2));
         expect(Complex.realToNumber(result as import('./Complex').ComplexType)).toBe(7);
-        expect(result).not.toBe(v.array[0][0]);
+        expect(result).not.toBe(v.array[MultiArrayStorage.rowColumnIndex(v.dimension, 0, 0)]);
         expect(MultiArray.linearize(x).map((value) => Complex.realToNumber(value as import('./Complex').ComplexType))).toEqual([2, 0]);
         expect(MultiArray.linearize(v).map((value) => Complex.realToNumber(value as import('./Complex').ComplexType))).toEqual([7, 1]);
     });

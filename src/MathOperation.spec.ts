@@ -1,4 +1,6 @@
 /// <reference types="jest" />
+import { MultiArrayStorage } from './MultiArrayStorage';
+import { presentationRows } from '../test/helpers/ArrayStorage';
 import path from 'node:path';
 import { CharString } from './CharString';
 import { Complex, type ComplexType } from './Complex';
@@ -15,7 +17,7 @@ const createRealMatrix = (values: number[][]): MultiArray => {
     const result = new MultiArray([values.length, values[0].length]);
     for (let i = 0; i < values.length; i++) {
         for (let j = 0; j < values[i].length; j++) {
-            result.array[i][j] = Complex.create(values[i][j]);
+            result.array[MultiArrayStorage.rowColumnIndex(result.dimension, i, j)] = Complex.create(values[i][j]);
         }
     }
     return result;
@@ -25,8 +27,8 @@ const expectRealMatrix = (actual: MultiArray, expected: number[][]): void => {
     expect(actual.dimension).toEqual([expected.length, expected[0].length]);
     for (let i = 0; i < expected.length; i++) {
         for (let j = 0; j < expected[i].length; j++) {
-            expect(Complex.realToNumber(actual.array[i][j] as ComplexType)).toBeCloseTo(expected[i][j], 10);
-            expect(Complex.imagToNumber(actual.array[i][j] as ComplexType)).toBeCloseTo(0, 10);
+            expect(Complex.realToNumber(actual.array[MultiArrayStorage.rowColumnIndex(actual.dimension, i, j)] as ComplexType)).toBeCloseTo(expected[i][j], 10);
+            expect(Complex.imagToNumber(actual.array[MultiArrayStorage.rowColumnIndex(actual.dimension, i, j)] as ComplexType)).toBeCloseTo(0, 10);
         }
     }
 };
@@ -120,11 +122,11 @@ describe(`${unitName} unit test (.${testExtension} test file).`, () => {
             const ctranspose = MathOperation.ctranspose(new CharString('ab', '"')) as MultiArray;
 
             expect(transpose.dimension).toEqual([2, 1]);
-            expect(transpose.array.map((row) => (row[0] as CharString).str)).toEqual(['a', 'b']);
-            expect(transpose.array.map((row) => (row[0] as CharString).quote)).toEqual(["'", "'"]);
+            expect(presentationRows(transpose).map((row) => (row[0] as CharString).str)).toEqual(['a', 'b']);
+            expect(presentationRows(transpose).map((row) => (row[0] as CharString).quote)).toEqual(["'", "'"]);
             expect(ctranspose.dimension).toEqual([2, 1]);
-            expect(ctranspose.array.map((row) => (row[0] as CharString).str)).toEqual(['a', 'b']);
-            expect(ctranspose.array.map((row) => (row[0] as CharString).quote)).toEqual(['"', '"']);
+            expect(presentationRows(ctranspose).map((row) => (row[0] as CharString).str)).toEqual(['a', 'b']);
+            expect(presentationRows(ctranspose).map((row) => (row[0] as CharString).quote)).toEqual(['"', '"']);
         });
 
         it('MathOperation dispatchers should reject structure operands explicitly.', () => {

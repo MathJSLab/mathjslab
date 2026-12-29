@@ -1,4 +1,5 @@
 /// <reference types="jest" />
+import { MultiArrayStorage } from './MultiArrayStorage';
 import type { NodeBuiltInFunction, NodeInput, NodeReturnList } from './AST';
 import { AST } from './AST';
 import { Complex } from './Complex';
@@ -251,7 +252,7 @@ describe('Context', () => {
         it('Should reject non-expression values when reducing scalar return arrays.', () => {
             const context = Context.create() as unknown as ContextReturnListHarness;
             const result = new MultiArray([1, 1]);
-            result.array[0][0] = AST.nodeReturn() as unknown as (typeof result.array)[0][0];
+            result.array[MultiArrayStorage.rowColumnIndex(result.dimension, 0, 0)] = AST.nodeReturn() as unknown as (typeof result.array)[0];
 
             expect(() => context.scalarArrayReturnExpression(result, 'ans')).toThrow("Return value 'ans' is not an expression.");
         });

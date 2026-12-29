@@ -41,7 +41,7 @@ export async function prepareWorkload({ id, engine, profile, packageRoot }) {
     const pattern = (row, column) => (((row * 17 + column * 13) % 31) - 15) / 16;
     const matrix = (rows, columns, offset = 0) => {
         const value = new MultiArray([rows, columns]);
-        value.array = Array.from({ length: rows }, (_, row) => Array.from({ length: columns }, (_, column) => Complex.create(pattern(row + offset, column))));
+        value.array = Array.from({ length: rows * columns }, (_, index) => Complex.create(pattern((index % rows) + offset, Math.floor(index / rows))));
         MultiArray.setType(value);
         return value;
     };
@@ -81,22 +81,21 @@ export async function prepareWorkload({ id, engine, profile, packageRoot }) {
             () => MathOperation.mtimes(a, b),
             (result) => {
                 assert.deepEqual(result.dimension, [n, n]);
-                for (let row = 0; row < n; row++) for (let column = 0; column < n; column++) near(Complex.realToNumber(result.array[row][column]), expected[row][column]);
+                for (let row = 0; row < n; row++) for (let column = 0; column < n; column++) near(Complex.realToNumber(result.array[row + column * n]), expected[row][column]);
             },
             { dimensions: [n, n], scalarMultiplyAdds: n ** 3 },
         );
     }
     if (id === 'reduce.pages') {
         const [rows, columns, pages] = spec.reduction;
-        const value = matrix(rows * pages, columns);
-        value.dimension = [rows, columns, pages];
+        const value = new MultiArray([rows, columns, pages], (row, column, page) => Complex.create(pattern((page - 1) * rows + row - 1, column - 1)));
         return finish(
             () => CoreFunctions.sum(value, Complex.create(2)),
             (result) => {
                 assert.deepEqual(result.dimension, [rows, 1, pages]);
                 for (let row = 0; row < rows * pages; row++)
                     near(
-                        Complex.realToNumber(result.array[row][0]),
+                        Complex.realToNumber(result.array[row]),
                         Array.from({ length: columns }, (_, c) => pattern(row, c)).reduce((x, y) => x + y, 0),
                     );
             },
@@ -106,7 +105,7 @@ export async function prepareWorkload({ id, engine, profile, packageRoot }) {
     if (id.startsWith('codec.')) {
         const value = matrix(...spec.codec);
         const lossless = id.endsWith('lossless');
-        if (lossless) value.array[0][0] = Complex.create('1.0000000000000000000000000000001');
+        if (lossless) value.array[0] = Complex.create('1.0000000000000000000000000000001');
         const encoded = RuntimeValueCodec.encode(value);
         const [rows, columns] = spec.codec;
         const expectedReal = (row, column) => (lossless && row === 0 && column === 0 ? '1.0000000000000000000000000000001' : String(pattern(row, column)));
@@ -119,8 +118,8 @@ export async function prepareWorkload({ id, engine, profile, packageRoot }) {
                 if (encoded.packed) {
                     assert.equal(encoded.packed.real[index], pattern(row, column));
                     assert.equal(encoded.packed.imaginary[index], 0);
-                    assert.equal(encoded.packed.numericType[index], value.array[row][column].type);
-                } else assert.deepEqual(encoded.values[index], { type: 'complex', real: expectedReal(row, column), imaginary: '0', numericType: value.array[row][column].type });
+                    assert.equal(encoded.packed.numericType[index], value.array[row + column * rows].type);
+                } else assert.deepEqual(encoded.values[index], { type: 'complex', real: expectedReal(row, column), imaginary: '0', numericType: value.array[row + column * rows].type });
             }
         if (encoded.packed)
             assert.deepEqual(new Set(RuntimeValueCodec.transferables(encoded)), new Set([encoded.packed.real.buffer, encoded.packed.imaginary.buffer, encoded.packed.numericType.buffer]));
@@ -142,9 +141,9 @@ export async function prepareWorkload({ id, engine, profile, packageRoot }) {
                     assert.deepEqual(result.dimension, spec.codec);
                     for (let row = 0; row < rows; row++)
                         for (let column = 0; column < columns; column++) {
-                            assert.equal(String(result.array[row][column].re), expectedReal(row, column));
-                            assert.equal(String(result.array[row][column].im), '0');
-                            assert.equal(result.array[row][column].type, value.array[row][column].type);
+                            assert.equal(String(result.array[row + column * rows].re), expectedReal(row, column));
+                            assert.equal(String(result.array[row + column * rows].im), '0');
+                            assert.equal(result.array[row + column * rows].type, value.array[row + column * rows].type);
                         }
                     assert.deepEqual(RuntimeValueCodec.encode(result), encoded);
                 },

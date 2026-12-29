@@ -1,8 +1,10 @@
+import { RuntimeValue } from './RuntimeValue';
 import { CharString } from './CharString';
 import { Complex, type ComplexType } from './Complex';
 import { FunctionHandle } from './FunctionHandle';
 import { MultiArray, type ElementType } from './MultiArray';
 import { Structure, type StructureFieldValue } from './Structure';
+import { MultiArrayStorage } from './MultiArrayStorage';
 
 /** Wire format version for encoded runtime values. */
 export const runtimeValueCodecVersion = 1 as const;
@@ -58,7 +60,14 @@ const encodeValue = (value: ElementType, active: Set<object>): EncodedRuntimeVal
     if (MultiArray.isInstanceOf(value)) {
         if (active.has(value)) throw new RuntimeValueCodecError('Cyclic arrays cannot cross a runtime boundary.');
         active.add(value);
-        const flat = value.array.flat();
+        const flat: ElementType[] = [];
+        for (let r = 0, count = MultiArrayStorage.rowCount(value); r < count; r++) {
+            const row = MultiArrayStorage.row(value, r);
+            for (let c = 0; c < row.length; c++) {
+                const index = row.offset + c * row.increment;
+                if (index in value.array) flat.push(value.array[index]);
+            }
+        }
         // Pack only values whose textual numeric identity survives the Float64
         // round trip. Decimal arrays otherwise use the existing lossless variant.
         const numeric =
@@ -96,21 +105,23 @@ const decodeValue = (value: EncodedRuntimeValue): ElementType => {
         case 'structure':
             return new Structure(Object.fromEntries(Object.entries(value.fields).map(([name, fieldValue]) => [name, decodeValue(fieldValue)])) as Record<string, StructureFieldValue>);
         case 'array': {
-            const rows = value.dimensions[0] ?? 0;
-            const columns = value.dimensions[1] ?? 0;
             let index = 0;
-            const physicalRows = rows * value.dimensions.slice(2).reduce((product, dimension) => product * dimension, 1);
-            const data = Array.from({ length: physicalRows }, () =>
-                Array.from({ length: columns }, () => {
+            const result = new MultiArray(
+                value.dimensions.slice() as number[],
+                () => {
                     if (value.packed) {
-                        const item = Complex.create(value.packed.real[index]!, value.packed.imaginary[index]!, value.packed.numericType[index]!);
+                        const decoded = Complex.create(value.packed.real[index]!, value.packed.imaginary[index]!, value.packed.numericType[index]!);
                         index++;
-                        return item;
+                        return RuntimeValue.copy(decoded);
                     }
-                    return decodeValue(value.values![index++]!);
-                }),
+                    return RuntimeValue.copy(decodeValue(value.values![index++]!));
+                },
+                value.cell,
             );
-            const result = new MultiArray(value.dimensions.slice() as number[], data, value.cell);
+            // The old empty row-input branch assigned the input array's undefined
+            // type; nonempty row input left the constructor tag unset as well.
+            const physicalRows = (value.dimensions[0] ?? 0) * value.dimensions.slice(2).reduce((a, b) => a * b, 1);
+            if (physicalRows === 0) Reflect.set(result, 'type', undefined);
             if (value.emptyStructureFields) result.emptyStructureFields = value.emptyStructureFields.slice();
             return result;
         }

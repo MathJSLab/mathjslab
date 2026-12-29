@@ -4,6 +4,7 @@ export type { SingleQuoteCharacter, DoubleQuoteCharacter, StringQuoteCharacter }
 export { ComplexNumber } from './ComplexNumber';
 export { ComplexDecimal } from './ComplexDecimal';
 export { Complex, type ComplexType, type Decimal as ComplexDecimalType, type RealType, type NumberObjectType, type RealTypeDescriptor } from './Complex';
+export type { VectorRef, MatrixRef } from './ArrayReference';
 export { MultiArray } from './MultiArray';
 export type { ElementType } from './MultiArray';
 export { Structure } from './Structure';

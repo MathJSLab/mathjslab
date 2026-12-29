@@ -108,6 +108,8 @@ import type { ValidationExecutionRequest, FunctionExecutionRequest, SymbolResolu
 import { CircularReferenceError, EvalError, InterpreterError, ReferenceError, SyntaxError, UndefinedReferenceError } from './InterpreterError';
 import { expressionValue, optionalRuntimeExpressionValue, runtimeExpressionValue } from './ExpressionValue';
 import type { CallArgumentValue } from './FunctionCall';
+import { MultiArrayStorage } from './MultiArrayStorage';
+import { ArrayLiteral, type ArrayLiteralRequest } from './ArrayLiteral';
 
 interface InterpreterExecutionFrame {
     kind: 'sequence' | 'block' | 'loop' | 'call' | 'expression';
@@ -621,7 +623,7 @@ class Interpreter implements InterpreterInterface {
             func: (...args: string[]): MultiArray => {
                 const operators = Object.keys(this.opTable).sort();
                 const result = new MultiArray([operators.length, 1], null, true);
-                result.array = operators.map((operator) => [new CharString(operator)]);
+                result.array = operators.map((operator) => new CharString(operator));
                 return result;
             },
         },
@@ -630,7 +632,7 @@ class Interpreter implements InterpreterInterface {
             func: (...args: string[]): MultiArray => {
                 const keywords = MathJSLabLexer.keywordNames.slice(1).sort() as string[];
                 const result = new MultiArray([keywords.length, 1], null, true);
-                result.array = keywords.map((keyword) => [new CharString(keyword)]);
+                result.array = keywords.map((keyword) => new CharString(keyword));
                 return result;
             },
         },
@@ -638,7 +640,7 @@ class Interpreter implements InterpreterInterface {
             /* eslint-disable-next-line  @typescript-eslint/no-unused-vars */
             func: (...args: string[]): MultiArray => {
                 const result = new MultiArray([this.context.builtInFunctionList.length, 1], null, true);
-                result.array = this.context.builtInFunctionList.sort().map((name) => [new CharString(name)]);
+                result.array = this.context.builtInFunctionList.sort().map((name) => new CharString(name));
                 return result;
             },
         },
@@ -862,6 +864,7 @@ class Interpreter implements InterpreterInterface {
      * @returns Node precedence.
      */
     private nodePrecedence(tree: NodeInput): number {
+        if (AST.isNodeArrayLiteral(tree)) return this.precedenceTable.max;
         if (typeof tree.type === 'number') {
             /* If `typeof tree.type === 'number'` then tree is a literal number or singleton element.  */
             if (Complex.isInstanceOf(tree)) {
@@ -1297,7 +1300,7 @@ class Interpreter implements InterpreterInterface {
         }
         const result = new MultiArray([states.length, 1]);
         states.forEach((state, index) => {
-            result.array[index][0] = state;
+            result.array[MultiArrayStorage.rowColumnIndex(result.dimension, index, 0)] = state;
         });
         MultiArray.setType(result);
         return result;
@@ -1777,20 +1780,20 @@ class Interpreter implements InterpreterInterface {
     }
 
     /**
-     * Test MATLAB/Octave monotonic attributes independently for each stored
-     * column.  `MultiArray` stacks pages in the physical row axis, so each
-     * page-stride row group represents the rows of one logical page.
+     * Test MATLAB/Octave monotonic attributes independently for each logical
+     * column of each page. Presentation row groups are translated to canonical
+     * column-major slots without retaining a separate row layout.
      */
     private validateattributesMonotonicColumns(value: NodeInput, attribute: string): boolean {
         const array = MultiArray.scalarToMultiArray(value as ElementType);
         if (array.isCell) {
             this.context.throwEvalError(`validateattributes: ${attribute} requires real numeric input.`);
         }
-        for (let pageRow = 0; pageRow < array.array.length; pageRow += array.dimension[0]) {
+        for (let pageRow = 0; pageRow < MultiArrayStorage.rowCount(array); pageRow += array.dimension[0]) {
             for (let column = 0; column < array.dimension[1]; column++) {
                 for (let row = 1; row < array.dimension[0]; row++) {
-                    const previous = array.array[pageRow + row - 1][column];
-                    const current = array.array[pageRow + row][column];
+                    const previous = array.array[MultiArrayStorage.rowColumnIndex(array.dimension, pageRow + row - 1, column)];
+                    const current = array.array[MultiArrayStorage.rowColumnIndex(array.dimension, pageRow + row, column)];
                     if (!Complex.isInstanceOf(previous) || !Complex.imagIsZero(previous) || !Complex.isInstanceOf(current) || !Complex.imagIsZero(current)) {
                         this.context.throwEvalError(`validateattributes: ${attribute} requires real numeric input.`);
                     }
@@ -1846,7 +1849,7 @@ class Interpreter implements InterpreterInterface {
                 }
                 for (let row = 0; row < dimensions[0]; row++) {
                     for (let column = 0; column < dimensions[1]; column++) {
-                        const item = array.array[row][column];
+                        const item = array.array[MultiArrayStorage.rowColumnIndex(array.dimension, row, column)];
                         if (!Complex.isInstanceOf(item) || !Complex.imagIsZero(item)) {
                             this.context.throwEvalError(`validateattributes: ${attribute} requires real numeric input.`);
                         }
@@ -2304,7 +2307,7 @@ class Interpreter implements InterpreterInterface {
                 this.context.throwEvalError('spfun: function must return a scalar value for each nonzero element.');
             }
             const [row, column] = MultiArray.linearIndexToMultiArrayRowColumn(source.dimension[0], source.dimension[1], linearIndex);
-            result.array[row][column] = RuntimeValue.copy(scalar as ElementType);
+            result.array[MultiArrayStorage.rowColumnIndex(result.dimension, row, column)] = RuntimeValue.copy(scalar as ElementType);
         }
         MultiArray.setType(result);
         return AST.requireStrictNodeExpr(MultiArray.MultiArrayToScalar(result), 'spfun result');
@@ -2712,7 +2715,10 @@ class Interpreter implements InterpreterInterface {
             for (let row = 0; row < rows; row++) {
                 const linearIndex = column * rows + row;
                 const [sourceRow, sourceColumn] = MultiArray.linearIndexToMultiArrayRowColumn(value.dimension[0], value.dimension[1], linearIndex);
-                columnValue.array[row][0] = this.runtimeExpressionValue(RuntimeValue.copy(value.array[sourceRow][sourceColumn]), `for${column + 1} row ${row + 1}`);
+                columnValue.array[MultiArrayStorage.rowColumnIndex(columnValue.dimension, row, 0)] = this.runtimeExpressionValue(
+                    RuntimeValue.copy(value.array[MultiArrayStorage.rowColumnIndex(value.dimension, sourceRow, sourceColumn)]),
+                    `for${column + 1} row ${row + 1}`,
+                );
             }
             result.push(this.strictExpressionValue(columnValue, `for${column + 1}`));
         }
@@ -3110,7 +3116,9 @@ class Interpreter implements InterpreterInterface {
             const result = new MultiArray<StrictNodeExpr>(source.dimension, undefined, source.isCell);
             for (let row = 0; row < source.dimension[0]; row++) {
                 for (let column = 0; column < source.dimension[1]; column++) {
-                    result.array[row][column] = this.cloneAssignmentTarget(source.array[row][column]);
+                    result.array[MultiArrayStorage.rowColumnIndex(result.dimension, row, column)] = this.cloneAssignmentTarget(
+                        source.array[MultiArrayStorage.rowColumnIndex(source.dimension, row, column)],
+                    );
                 }
             }
             return this.strictExpressionValue(result, 'assignment target');
@@ -4654,7 +4662,13 @@ class Interpreter implements InterpreterInterface {
             const propertyName = names[index];
             this.validatePropertyEventAccess(source, propertyName, propertyEventName.str);
             const [row, column] = MultiArray.linearIndexToMultiArrayRowColumn(result.dimension[0], result.dimension[1], index);
-            result.array[row][column] = ClassInstance.addListener(source, propertyEventName.str, callback, this.propertyEventKey(propertyName, propertyEventName.str), 'event.proplistener');
+            result.array[MultiArrayStorage.rowColumnIndex(result.dimension, row, column)] = ClassInstance.addListener(
+                source,
+                propertyEventName.str,
+                callback,
+                this.propertyEventKey(propertyName, propertyEventName.str),
+                'event.proplistener',
+            );
         }
         MultiArray.setType(result);
         return result;
@@ -4702,7 +4716,14 @@ class Interpreter implements InterpreterInterface {
                     this.context.throwEvalError(`${functionName}: source array must contain class instances.`);
                 }
                 const [row, column] = MultiArray.linearIndexToMultiArrayRowColumn(result.dimension[0], result.dimension[1], index);
-                result.array[row][column] = this.addClassListenerForSource(functionName, item, event, maybeEventName, maybeCallback, args.length);
+                result.array[MultiArrayStorage.rowColumnIndex(result.dimension, row, column)] = this.addClassListenerForSource(
+                    functionName,
+                    item,
+                    event,
+                    maybeEventName,
+                    maybeCallback,
+                    args.length,
+                );
             }
             MultiArray.setType(result);
             return result;
@@ -4746,7 +4767,7 @@ class Interpreter implements InterpreterInterface {
                     this.context.throwEvalError('event.listener: source array must contain class instances.');
                 }
                 const [row, column] = MultiArray.linearIndexToMultiArrayRowColumn(result.dimension[0], result.dimension[1], index);
-                result.array[row][column] = this.createClassEventListenerForSource(item, event, callback);
+                result.array[MultiArrayStorage.rowColumnIndex(result.dimension, row, column)] = this.createClassEventListenerForSource(item, event, callback);
             }
             MultiArray.setType(result);
             return result;
@@ -5166,11 +5187,11 @@ class Interpreter implements InterpreterInterface {
         const result = new MultiArray([MultiArray.linearLength(array), 1]);
         for (let n = 0; n < MultiArray.linearLength(array); n++) {
             const [i, j] = MultiArray.linearIndexToMultiArrayRowColumn(array.dimension[0], array.dimension[1], n);
-            const instance = array.array[i][j];
+            const instance = array.array[MultiArrayStorage.rowColumnIndex(array.dimension, i, j)];
             if (!ClassInstance.isInstanceOf(instance)) {
                 this.context.throwEvalError('get: first argument must be a matlab.mixin.SetGet object.');
             }
-            result.array[n][0] = yield* this.classExecutionSetGetStructure(instance);
+            result.array[MultiArrayStorage.rowColumnIndex(result.dimension, n, 0)] = yield* this.classExecutionSetGetStructure(instance);
         }
         MultiArray.setType(result);
         return result;
@@ -5222,7 +5243,11 @@ class Interpreter implements InterpreterInterface {
                 this.context.throwEvalError('get: first argument must be a matlab.mixin.SetGet object.');
             }
             for (const [column, property] of properties.entries()) {
-                result.array[row][column] = yield* this.classExecutionResolveClassInstanceField(instance, property.name, AST.nodeIdentifier('get'));
+                result.array[MultiArrayStorage.rowColumnIndex(result.dimension, row, column)] = yield* this.classExecutionResolveClassInstanceField(
+                    instance,
+                    property.name,
+                    AST.nodeIdentifier('get'),
+                );
             }
         }
         MultiArray.setType(result);
@@ -5274,10 +5299,16 @@ class Interpreter implements InterpreterInterface {
                 this.context.throwEvalError('set: first argument must be a matlab.mixin.SetGet object.');
             }
             for (const [column, property] of properties.entries()) {
-                const updated = yield* this.executeClassInstanceField(instance, property.name, propertyValues.array[row][column], AST.nodeIdentifier('set'), this.context.currentScope);
+                const updated = yield* this.executeClassInstanceField(
+                    instance,
+                    property.name,
+                    propertyValues.array[MultiArrayStorage.rowColumnIndex(propertyValues.dimension, row, column)],
+                    AST.nodeIdentifier('set'),
+                    this.context.currentScope,
+                );
                 if (MultiArray.isInstanceOf(target)) {
                     const [i, j] = MultiArray.linearIndexToMultiArrayRowColumn(target.dimension[0], target.dimension[1], row);
-                    target.array[i][j] = updated;
+                    target.array[MultiArrayStorage.rowColumnIndex(target.dimension, i, j)] = updated;
                 }
             }
         }
@@ -5355,11 +5386,15 @@ class Interpreter implements InterpreterInterface {
             const result = new MultiArray(target.dimension, undefined, true);
             for (let n = 0; n < MultiArray.linearLength(target); n++) {
                 const [i, j] = MultiArray.linearIndexToMultiArrayRowColumn(target.dimension[0], target.dimension[1], n);
-                const item = target.array[i][j];
+                const item = target.array[MultiArrayStorage.rowColumnIndex(target.dimension, i, j)];
                 if (!ClassInstance.isInstanceOf(item)) {
                     this.context.throwEvalError('get: first argument must be a matlab.mixin.SetGet object.');
                 }
-                result.array[i][j] = yield* this.classExecutionResolveClassInstanceField(item, properties[0].name, AST.nodeIdentifier('get'));
+                result.array[MultiArrayStorage.rowColumnIndex(result.dimension, i, j)] = yield* this.classExecutionResolveClassInstanceField(
+                    item,
+                    properties[0].name,
+                    AST.nodeIdentifier('get'),
+                );
             }
             MultiArray.setType(result);
             return result;
@@ -6982,8 +7017,8 @@ class Interpreter implements InterpreterInterface {
         const result = new MultiArray(value.dimension);
         for (let n = 0; n < MultiArray.linearLength(value); n++) {
             const [row, column] = MultiArray.linearIndexToMultiArrayRowColumn(value.dimension[0], value.dimension[1], n);
-            const item = value.array[row][column];
-            result.array[row][column] = CharString.isInstanceOf(item) && predicate(item.str) ? Complex.true() : Complex.false();
+            const item = value.array[MultiArrayStorage.rowColumnIndex(value.dimension, row, column)];
+            result.array[MultiArrayStorage.rowColumnIndex(result.dimension, row, column)] = CharString.isInstanceOf(item) && predicate(item.str) ? Complex.true() : Complex.false();
         }
         MultiArray.setType(result);
         return MultiArray.MultiArrayToScalar(result);
@@ -7391,7 +7426,8 @@ class Interpreter implements InterpreterInterface {
             ];
         } else if (shallow && MultiArray.isInstanceOf(tree) && MultiArray.isRowVector(tree)) {
             const targets: AssignmentTarget[] = [];
-            for (const left of tree.array[0]) targets.push(...(yield* this.validateAssignment(AST.requireStrictNodeExpr(left, 'assignment target'), false, scope)));
+            for (const left of MultiArrayStorage.values(MultiArrayStorage.row(tree, 0)))
+                targets.push(...(yield* this.validateAssignment(AST.requireStrictNodeExpr(left, 'assignment target'), false, scope)));
             return targets;
         } else {
             const target = yield* this.collectSubsasgnAssignmentTarget(tree, scope);
@@ -7510,7 +7546,7 @@ class Interpreter implements InterpreterInterface {
 
     private switchComparableValue(value: NodeInput): NodeInput {
         if (MultiArray.isInstanceOf(value) && !value.isCell && value.dimension.length === 2 && value.dimension[0] === 1 && value.dimension[1] === 1) {
-            return this.expressionValue(value.array[0][0], 'switch value');
+            return this.expressionValue(value.array[MultiArrayStorage.rowColumnIndex(value.dimension, 0, 0)], 'switch value');
         }
         return value;
     }
@@ -7614,8 +7650,8 @@ class Interpreter implements InterpreterInterface {
         }
         const leftArray = MultiArray.scalarToMultiArray(left);
         const rightArray = MultiArray.scalarToMultiArray(right);
-        const firstLeft = leftArray.array[0]?.[0];
-        const firstRight = rightArray.array[0]?.[0];
+        const firstLeft = leftArray.array[MultiArrayStorage.rowColumnIndex(leftArray.dimension, 0, 0)];
+        const firstRight = rightArray.array[MultiArrayStorage.rowColumnIndex(rightArray.dimension, 0, 0)];
         if (!this.classBinaryOperatorMethod(firstLeft, firstRight, methodName)) {
             return undefined;
         }
@@ -7902,18 +7938,24 @@ class Interpreter implements InterpreterInterface {
         if (!MultiArray.isInstanceOf(value) || !this.hasClassInstanceElement(value)) {
             return undefined;
         }
-        const first = value.array[0]?.[0];
+        const first = value.array[MultiArrayStorage.rowColumnIndex(value.dimension, 0, 0)];
         if (!this.classUnaryOperatorMethod(first, methodName)) {
             return undefined;
         }
         const result = new MultiArray(value.dimension);
         for (let n = 0; n < MultiArray.linearLength(value); n++) {
             const [i, j] = MultiArray.linearIndexToMultiArrayRowColumn(value.dimension[0], value.dimension[1], n);
-            const overload = this.classUnaryOperatorMethod(value.array[i][j], methodName);
+            const overload = this.classUnaryOperatorMethod(value.array[MultiArrayStorage.rowColumnIndex(value.dimension, i, j)], methodName);
             if (!overload) {
                 this.context.throwEvalError(`operator ${methodName} is not defined for class array element.`);
             }
-            result.array[i][j] = yield* this.classExecutionReducedClassMethodResultWithOutputCount(overload.receiver, overload.method, [], parent, 1);
+            result.array[MultiArrayStorage.rowColumnIndex(result.dimension, i, j)] = yield* this.classExecutionReducedClassMethodResultWithOutputCount(
+                overload.receiver,
+                overload.method,
+                [],
+                parent,
+                1,
+            );
         }
         MultiArray.setType(result);
         return MultiArray.MultiArrayToScalar(result);
@@ -8197,11 +8239,17 @@ class Interpreter implements InterpreterInterface {
         }
         for (let n = 0; n < targetLength; n++) {
             const [i, j] = MultiArray.linearIndexToMultiArrayRowColumn(result.dimension[0], result.dimension[1], n);
-            const instance = result.array[i][j];
+            const instance = result.array[MultiArrayStorage.rowColumnIndex(result.dimension, i, j)];
             if (!ClassInstance.isInstanceOf(instance)) {
                 this.context.throwEvalError(`object array field assignment requires class instance elements.`);
             }
-            result.array[i][j] = yield* this.executeClassInstanceField(instance, field, values.length === 1 ? values[0] : values[n], parent, scope);
+            result.array[MultiArrayStorage.rowColumnIndex(result.dimension, i, j)] = yield* this.executeClassInstanceField(
+                instance,
+                field,
+                values.length === 1 ? values[0] : values[n],
+                parent,
+                scope,
+            );
         }
         MultiArray.setType(result);
         return result;
@@ -8229,11 +8277,17 @@ class Interpreter implements InterpreterInterface {
         }
         for (let n = 0; n < targetLength; n++) {
             const [i, j] = MultiArray.linearIndexToMultiArrayRowColumn(result.dimension[0], result.dimension[1], n);
-            const instance = result.array[i][j];
+            const instance = result.array[MultiArrayStorage.rowColumnIndex(result.dimension, i, j)];
             if (!ClassInstance.isInstanceOf(instance)) {
                 this.context.throwEvalError(`object array field assignment requires class instance elements.`);
             }
-            result.array[i][j] = yield* this.classExecutionAssignNestedClassInstanceField(instance, field, values.length === 1 ? values[0] : values[n], parent, scope);
+            result.array[MultiArrayStorage.rowColumnIndex(result.dimension, i, j)] = yield* this.classExecutionAssignNestedClassInstanceField(
+                instance,
+                field,
+                values.length === 1 ? values[0] : values[n],
+                parent,
+                scope,
+            );
         }
         MultiArray.setType(result);
         return result;
@@ -8267,7 +8321,13 @@ class Interpreter implements InterpreterInterface {
                 this.context.throwEvalError(`object array indexed field assignment requires class instance elements.`);
             }
             const [i, j] = MultiArray.linearIndexToMultiArrayRowColumn(updated.dimension[0], updated.dimension[1], n);
-            updated.array[i][j] = yield* this.executeClassInstanceField(instance, field, values.length === 1 ? values[0] : values[n], parent, scope);
+            updated.array[MultiArrayStorage.rowColumnIndex(updated.dimension, i, j)] = yield* this.executeClassInstanceField(
+                instance,
+                field,
+                values.length === 1 ? values[0] : values[n],
+                parent,
+                scope,
+            );
         }
         MultiArray.setType(updated);
         MultiArray.setElements(scope, id, [], evaluatedIndex, updated);
@@ -8313,7 +8373,13 @@ class Interpreter implements InterpreterInterface {
                 this.context.throwEvalError(`object array indexed field assignment requires class instance elements.`);
             }
             const [i, j] = MultiArray.linearIndexToMultiArrayRowColumn(updated.dimension[0], updated.dimension[1], n);
-            updated.array[i][j] = yield* this.classExecutionAssignNestedClassInstanceField(instance, field, values.length === 1 ? values[0] : values[n], parent, scope);
+            updated.array[MultiArrayStorage.rowColumnIndex(updated.dimension, i, j)] = yield* this.classExecutionAssignNestedClassInstanceField(
+                instance,
+                field,
+                values.length === 1 ? values[0] : values[n],
+                parent,
+                scope,
+            );
         }
         MultiArray.setType(updated);
         MultiArray.setElements(scope, id, [], evaluatedIndex, updated);
@@ -8336,7 +8402,13 @@ class Interpreter implements InterpreterInterface {
                 this.context.throwEvalError(`object array indexed field assignment requires class instance elements.`);
             }
             const [i, j] = MultiArray.linearIndexToMultiArrayRowColumn(updated.dimension[0], updated.dimension[1], n);
-            updated.array[i][j] = this.assignNestedClassInstanceField(instance, field, values.length === 1 ? values[0] : values[n], parent, scope);
+            updated.array[MultiArrayStorage.rowColumnIndex(updated.dimension, i, j)] = this.assignNestedClassInstanceField(
+                instance,
+                field,
+                values.length === 1 ? values[0] : values[n],
+                parent,
+                scope,
+            );
         }
         MultiArray.setType(updated);
         const tempScope = Scope.create();
@@ -8522,11 +8594,11 @@ class Interpreter implements InterpreterInterface {
         const result = new MultiArray(array.dimension);
         for (let n = 0; n < MultiArray.linearLength(array); n++) {
             const [i, j] = MultiArray.linearIndexToMultiArrayRowColumn(array.dimension[0], array.dimension[1], n);
-            const value = array.array[i][j];
+            const value = array.array[MultiArrayStorage.rowColumnIndex(array.dimension, i, j)];
             if (!ClassInstance.isInstanceOf(value)) {
                 this.context.throwEvalError(`object array field access requires class instance elements.`);
             }
-            result.array[i][j] = yield* this.classExecutionResolveClassInstanceField(value, field, parent);
+            result.array[MultiArrayStorage.rowColumnIndex(result.dimension, i, j)] = yield* this.classExecutionResolveClassInstanceField(value, field, parent);
         }
         MultiArray.setType(result);
         const values = MultiArray.linearize(result);
@@ -8732,7 +8804,7 @@ class Interpreter implements InterpreterInterface {
                 this.context.throwEvalError(`object array indexed field access requires class instance elements.`);
             }
             const [i, j] = MultiArray.linearIndexToMultiArrayRowColumn(result.dimension[0], result.dimension[1], n);
-            result.array[i][j] = this.resolveNestedClassInstanceIndexedField(instance, fields, descriptor, parent);
+            result.array[MultiArrayStorage.rowColumnIndex(result.dimension, i, j)] = this.resolveNestedClassInstanceIndexedField(instance, fields, descriptor, parent);
         }
         MultiArray.setType(result);
         const values = MultiArray.linearize(result);
@@ -8758,7 +8830,8 @@ class Interpreter implements InterpreterInterface {
         subs.isCell = true;
         for (let i = 0; i < args.length; i++) {
             const arg = args[i];
-            subs.array[0][i] = arg.type === ':' ? CharString.create(':') : this.runtimeExpressionValue(this.evaluatedExpressionValue(arg, scope, `subscript${i + 1}`), `subscript${i + 1}`);
+            subs.array[MultiArrayStorage.rowColumnIndex(subs.dimension, 0, i)] =
+                arg.type === ':' ? CharString.create(':') : this.runtimeExpressionValue(this.evaluatedExpressionValue(arg, scope, `subscript${i + 1}`), `subscript${i + 1}`);
         }
         MultiArray.setType(subs);
         return new Structure({
@@ -8785,7 +8858,7 @@ class Interpreter implements InterpreterInterface {
         }
         const result = new MultiArray([1, descriptors.length]);
         for (let i = 0; i < descriptors.length; i++) {
-            result.array[0][i] = descriptors[i];
+            result.array[MultiArrayStorage.rowColumnIndex(result.dimension, 0, i)] = descriptors[i];
         }
         MultiArray.setType(result);
         return result;
@@ -9268,7 +9341,10 @@ class Interpreter implements InterpreterInterface {
             const result = new MultiArray(value.dimension);
             for (let n = 0; n < MultiArray.linearLength(value); n++) {
                 const [i, j] = MultiArray.linearIndexToMultiArrayRowColumn(value.dimension[0], value.dimension[1], n);
-                result.array[i][j] = this.charStringAssignmentElement(value.array[i][j], quote);
+                result.array[MultiArrayStorage.rowColumnIndex(result.dimension, i, j)] = this.charStringAssignmentElement(
+                    value.array[MultiArrayStorage.rowColumnIndex(value.dimension, i, j)],
+                    quote,
+                );
             }
             MultiArray.setType(result);
             return result;
@@ -9572,7 +9648,14 @@ class Interpreter implements InterpreterInterface {
                 this.context.throwEvalError(`object array indexed field assignment requires class instance elements.`);
             }
             const [i, j] = MultiArray.linearIndexToMultiArrayRowColumn(updated.dimension[0], updated.dimension[1], n);
-            updated.array[i][j] = yield* this.classExecutionAssignNestedClassInstanceIndexedField(instance, field, descriptor, values.length === 1 ? values[0] : values[n], parent, scope);
+            updated.array[MultiArrayStorage.rowColumnIndex(updated.dimension, i, j)] = yield* this.classExecutionAssignNestedClassInstanceIndexedField(
+                instance,
+                field,
+                descriptor,
+                values.length === 1 ? values[0] : values[n],
+                parent,
+                scope,
+            );
         }
         MultiArray.setType(updated);
         const tempScope = Scope.create();
@@ -9654,7 +9737,7 @@ class Interpreter implements InterpreterInterface {
         const result = new MultiArray(resultDimension ?? selectedArray.dimension);
         for (let n = 0; n < selectedValues.length; n++) {
             const [i, j] = MultiArray.linearIndexToMultiArrayRowColumn(result.dimension[0], result.dimension[1], n);
-            result.array[i][j] = yield* this.classExecutionReadPropertyPath(selectedValues[n], chain, parent, true);
+            result.array[MultiArrayStorage.rowColumnIndex(result.dimension, i, j)] = yield* this.classExecutionReadPropertyPath(selectedValues[n], chain, parent, true);
         }
         MultiArray.setType(result);
         const values = MultiArray.linearize(result);
@@ -9685,7 +9768,7 @@ class Interpreter implements InterpreterInterface {
         const result = new MultiArray(selectedArray.dimension);
         for (let n = 0; n < selectedValues.length; n++) {
             const [i, j] = MultiArray.linearIndexToMultiArrayRowColumn(result.dimension[0], result.dimension[1], n);
-            result.array[i][j] = yield* this.classExecutionReadPropertyPath(selectedValues[n], chain, parent, true);
+            result.array[MultiArrayStorage.rowColumnIndex(result.dimension, i, j)] = yield* this.classExecutionReadPropertyPath(selectedValues[n], chain, parent, true);
         }
         MultiArray.setType(result);
         const values = MultiArray.linearize(result);
@@ -9764,7 +9847,13 @@ class Interpreter implements InterpreterInterface {
                 this.context.throwEvalError(`object array indexed field assignment requires class instance elements.`);
             }
             const [i, j] = MultiArray.linearIndexToMultiArrayRowColumn(updated.dimension[0], updated.dimension[1], n);
-            updated.array[i][j] = yield* this.classExecutionAssignClassInstancePropertyPath(instance, chain, values.length === 1 ? values[0] : values[n], parent, scope);
+            updated.array[MultiArrayStorage.rowColumnIndex(updated.dimension, i, j)] = yield* this.classExecutionAssignClassInstancePropertyPath(
+                instance,
+                chain,
+                values.length === 1 ? values[0] : values[n],
+                parent,
+                scope,
+            );
         }
         MultiArray.setType(updated);
         const tempScope = Scope.create();
@@ -9808,7 +9897,13 @@ class Interpreter implements InterpreterInterface {
                 this.context.throwEvalError(`cell content property assignment requires class instance elements.`);
             }
             const [i, j] = MultiArray.linearIndexToMultiArrayRowColumn(updated.dimension[0], updated.dimension[1], n);
-            updated.array[i][j] = yield* this.classExecutionAssignClassInstancePropertyPath(instance, chain, values.length === 1 ? values[0] : values[n], parent, scope);
+            updated.array[MultiArrayStorage.rowColumnIndex(updated.dimension, i, j)] = yield* this.classExecutionAssignClassInstancePropertyPath(
+                instance,
+                chain,
+                values.length === 1 ? values[0] : values[n],
+                parent,
+                scope,
+            );
         }
         MultiArray.setType(updated);
         const replacement = selectedValues.length === 1 ? this.expressionValue(MultiArray.MultiArrayToScalar(updated), 'cell object assignment value') : updated;
@@ -10524,7 +10619,10 @@ class Interpreter implements InterpreterInterface {
             const result = new MultiArray(rawValue.dimension, undefined, false);
             for (let n = 0; n < MultiArray.linearLength(rawValue); n++) {
                 const [i, j] = MultiArray.linearIndexToMultiArrayRowColumn(rawValue.dimension[0], rawValue.dimension[1], n);
-                result.array[i][j] = scalarIndex(this.expressionValue(rawValue.array[i][j], `${label}${n + 1}`), `${label}${n + 1}`);
+                result.array[MultiArrayStorage.rowColumnIndex(result.dimension, i, j)] = scalarIndex(
+                    this.expressionValue(rawValue.array[MultiArrayStorage.rowColumnIndex(rawValue.dimension, i, j)], `${label}${n + 1}`),
+                    `${label}${n + 1}`,
+                );
             }
             MultiArray.setType(result);
             result.parent = parent;
@@ -10587,7 +10685,7 @@ class Interpreter implements InterpreterInterface {
             const result = new MultiArray(value.dimension, undefined, false);
             for (let n = 0; n < MultiArray.linearLength(value); n++) {
                 const [i, j] = MultiArray.linearIndexToMultiArrayRowColumn(value.dimension[0], value.dimension[1], n);
-                const item = value.array[i][j];
+                const item = value.array[MultiArrayStorage.rowColumnIndex(value.dimension, i, j)];
                 if (!ClassInstance.isInstanceOf(item)) {
                     this.context.throwEvalError('object index arrays must contain class instance elements.');
                 }
@@ -10595,7 +10693,7 @@ class Interpreter implements InterpreterInterface {
                 if (!Complex.isInstanceOf(converted)) {
                     this.context.throwEvalError('subsindex for object index arrays must return scalar indices.');
                 }
-                result.array[i][j] = converted;
+                result.array[MultiArrayStorage.rowColumnIndex(result.dimension, i, j)] = converted;
             }
             MultiArray.setType(result);
             result.parent = parent;
@@ -11609,7 +11707,17 @@ class Interpreter implements InterpreterInterface {
         const loop = tree.type === 'WHILE' || tree.type === 'DO_UNTIL' || tree.type === 'FOR';
         const frame: InterpreterExecutionFrame = {
             kind: tree.type === 'LIST' ? 'sequence' : loop ? 'loop' : 'block',
-            nodeType: typeof tree.type === 'string' ? tree.type : MultiArray.isInstanceOf(tree) ? (tree.isCell ? 'CELL' : 'MATRIX') : 'VALUE',
+            nodeType: AST.isNodeArrayLiteral(tree)
+                ? tree.isCell
+                    ? 'CELL'
+                    : 'MATRIX'
+                : typeof tree.type === 'string'
+                  ? tree.type
+                  : MultiArray.isInstanceOf(tree)
+                    ? tree.isCell
+                        ? 'CELL'
+                        : 'MATRIX'
+                    : 'VALUE',
             scope,
             cursor: 0,
             phase: 'enter',
@@ -11641,14 +11749,16 @@ class Interpreter implements InterpreterInterface {
                 return lastOnly ? previous : next.value;
             }
             if (
-                MultiArray.isInstanceOf(tree) &&
+                (AST.isNodeArrayLiteral(tree) || MultiArray.isInstanceOf(tree)) &&
                 (this.hasExecutionCall(tree) ||
-                    MultiArray.linearize(tree).some((item: unknown) => AST.isNodeIdentifier(item) && this.hasClassInstanceElement(scope.resolveName(item.id)?.node)))
+                    (AST.isNodeArrayLiteral(tree) ? tree.elements : MultiArray.linearize(tree)).some(
+                        (item: unknown) => AST.isNodeIdentifier(item) && this.hasClassInstanceElement(scope.resolveName(item.id)?.node),
+                    ))
             ) {
                 frame.kind = 'expression';
-                const elements = MultiArray.evaluateElementsRetained(tree, this);
+                const elements = AST.isNodeArrayLiteral(tree) ? ArrayLiteral.evaluateElements(tree) : MultiArray.evaluateElementsRetained(tree, this);
                 let next: IteratorResult<
-                    { readonly element: ElementType } | { readonly concatenation: 'horzcat' | 'vertcat'; readonly values: ElementType[]; readonly parent: MultiArray },
+                    ArrayLiteralRequest | { readonly element: ElementType } | { readonly concatenation: 'horzcat' | 'vertcat'; readonly values: ElementType[]; readonly parent: MultiArray },
                     ElementType
                 >;
                 const advance = (values?: ElementType[]): NodeInput => {
@@ -11679,8 +11789,7 @@ class Interpreter implements InterpreterInterface {
                     const value = yield* this.executionRequestedValue(element, scope, state, count, mask, undefined, true, true);
                     let values: ElementType[] = [];
                     state.evaluate(() => {
-                        // Syntax containers retain executed expressions and intentional LIST carriers from evalin.
-                        // Validate before adapting to the legacy structural array-slot contract.
+                        // Preserve intentional LIST results from evalin at the expression boundary.
                         values = this.context.expandCommaSeparatedList(value).map((entry) => this.expressionValue(entry, 'array literal element')) as ElementType[];
                         return AST.nodeVoid();
                     });
@@ -12633,7 +12742,7 @@ class Interpreter implements InterpreterInterface {
         subs.isCell = true;
         for (let i = 0; i < args.length; i++) {
             const arg = args[i];
-            if (arg.type === ':') subs.array[0][i] = CharString.create(':');
+            if (arg.type === ':') subs.array[MultiArrayStorage.rowColumnIndex(subs.dimension, 0, i)] = CharString.create(':');
             else {
                 if (parent && this.hasDescriptorEnd(arg) && (receiver || this.isNativeExecutionChain(parent, scope))) {
                     const expr = receiver ? yield* receiver() : this.evaluatedExpressionValue(parent.expr, scope, 'descriptor receiver');
@@ -12645,7 +12754,10 @@ class Interpreter implements InterpreterInterface {
                 }
                 const value = yield { kind: 'value', tree: arg, scope };
                 if (Array.isArray(value)) throw new TypeError('invalid subscript carrier.');
-                subs.array[0][i] = this.runtimeExpressionValue(this.expressionValue(this.reducedExecutionValue(value), 'subscript'), 'subscript');
+                subs.array[MultiArrayStorage.rowColumnIndex(subs.dimension, 0, i)] = this.runtimeExpressionValue(
+                    this.expressionValue(this.reducedExecutionValue(value), 'subscript'),
+                    'subscript',
+                );
             }
         }
         MultiArray.setType(subs);
@@ -13018,6 +13130,7 @@ class Interpreter implements InterpreterInterface {
     }
 
     private hasExecutionCall(tree: NodeInput, seen = new Set<MultiArray>()): boolean {
+        if (AST.isNodeArrayLiteral(tree)) return tree.elements.some((element) => this.hasExecutionCall(element, seen));
         if (AST.isNodeIdentifier(tree)) return this.hasClassInstanceElement(this.context.currentScope.resolveName(tree.id)?.node);
         if (AST.isNodeSuperclassConstructor(tree)) return true;
         if (MultiArray.isInstanceOf(tree)) {
@@ -13486,6 +13599,8 @@ class Interpreter implements InterpreterInterface {
                 ClassMetaObject.isInstanceOf(tree)
             ) {
                 return tree;
+            } else if (AST.isNodeArrayLiteral(tree)) {
+                return ArrayLiteral.evaluate(tree, this, scope);
             } else if (MultiArray.isInstanceOf(tree)) {
                 return MultiArray.evaluate(tree, this, scope);
             } else {
@@ -13946,6 +14061,8 @@ class Interpreter implements InterpreterInterface {
                     return CharString.unparse(tree, parentPrecedence);
                 } else if (MultiArray.isInstanceOf(tree)) {
                     return MultiArray.unparse(tree, this, parentPrecedence);
+                } else if (AST.isNodeArrayLiteral(tree)) {
+                    return ArrayLiteral.unparse(tree, this);
                 } else if (Structure.isInstanceOf(tree)) {
                     return Structure.unparse(tree, this, parentPrecedence);
                 } else if (FunctionHandle.isInstanceOf(tree)) {
@@ -14287,6 +14404,8 @@ class Interpreter implements InterpreterInterface {
                     return CharString.unparseMathML(tree, parentPrecedence);
                 } else if (MultiArray.isInstanceOf(tree)) {
                     return MultiArray.unparseMathML(tree, this, parentPrecedence);
+                } else if (AST.isNodeArrayLiteral(tree)) {
+                    return ArrayLiteral.unparseMathML(tree, this);
                 } else if (Structure.isInstanceOf(tree)) {
                     return Structure.unparseMathML(tree, this, parentPrecedence);
                 } else if (FunctionHandle.isInstanceOf(tree)) {

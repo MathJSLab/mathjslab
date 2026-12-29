@@ -2,6 +2,7 @@ import { Complex, ComplexType } from './Complex';
 import { type ElementType, MultiArray } from './MultiArray';
 import type { RuntimeDisplay } from './RuntimeDisplay';
 import { RuntimeValue } from './RuntimeValue';
+import { MultiArrayStorage } from './MultiArrayStorage';
 
 /** Concrete runtime value that may be stored in a structure field. */
 type StructureFieldValue = Exclude<ElementType, null | undefined>;
@@ -338,7 +339,7 @@ class Structure {
         const ordered = elements.map(orderScalar);
         for (let index = 0; index < ordered.length; index++) {
             const [row, column] = MultiArray.linearIndexToMultiArrayRowColumn(result.dimension[0], result.dimension[1], index);
-            result.array[row][column] = ordered[index];
+            result.array[MultiArrayStorage.rowColumnIndex(result.dimension, row, column)] = ordered[index];
         }
         return result;
     };

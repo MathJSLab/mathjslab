@@ -1,5 +1,6 @@
 import { Complex, type ComplexType } from './Complex';
 import { MultiArray } from './MultiArray';
+import { MultiArrayStorage } from './MultiArrayStorage';
 
 /** Internal scaling before tolerance decisions and Gram products. */
 export const normalizeNumericMatrix = (input: MultiArray): { matrix: MultiArray; scale: ComplexType } => {
@@ -15,7 +16,7 @@ export const normalizeNumericMatrix = (input: MultiArray): { matrix: MultiArray;
     }
     if (Complex.realIsZero(scale)) scale = Complex.one();
     const matrix = new MultiArray(input.dimension);
-    matrix.array = input.array.map((row) => row.map((value) => Complex.rdiv(value as ComplexType, scale)));
+    matrix.array = MultiArrayStorage.mapRowOrder(input, (_value, _column, _row, _rowIndex) => ((value) => Complex.rdiv(value as ComplexType, scale))(_value));
     MultiArray.setType(matrix);
     return { matrix, scale };
 };

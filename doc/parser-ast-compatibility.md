@@ -31,10 +31,10 @@ forms:
   structure arrays with preserved field schemas, `for [value, name]` iteration,
   indexed `getfield`/`setfield`, and nested indexed field assignments such as
   `S(2).b(3).c = value`;
-- multidimensional array and cell indexing over the engine's page-stacked
-  storage model, including page slices, N-D expansion, logical subscripts,
-  deletion, comma-separated-list expansion, and structure/cell conversion
-  order;
+- multidimensional array and cell indexing over the engine's canonical linear
+  column-major storage, including page slices, N-D expansion, logical
+  subscripts, deletion, comma-separated-list expansion, and structure/cell
+  conversion order;
 - command syntax through word-list command nodes, including continuation lines
   and comments after ellipsis, while keeping command parsing restricted to
   registered command-word names. Registered commands with no following word
@@ -237,8 +237,8 @@ The AST layer normalizes parse output into node contracts exported from
   a parser-only class metadata object has an unevaluated property default, the
   default is represented as compact expression text rather than an AST node;
 - `MultiArray.linearize` and related indexing helpers must preserve
-  MATLAB/Octave column-major logical order over the engine's page-stacked
-  physical storage. Optimizations should stay equivalent to
+  MATLAB/Octave column-major logical order over the engine's canonical linear
+  storage. Optimizations should stay equivalent to
   `linearIndexToMultiArrayRowColumn`. Conformance coverage should include N-D
   selection, assignment, expansion, deletion, logical masks, and cells whenever
   these helpers change;

@@ -5,6 +5,7 @@ import { MultiArray, type ElementType } from './MultiArray';
 import { Structure } from './Structure';
 import { RandomStream } from './RandomStream';
 import { AST, type FunctionSignatureEntry } from './AST';
+import { MultiArrayStorage } from './MultiArrayStorage';
 
 /** Interpreter-owned bindings. Direct Complex.random remains a host utility. */
 export class RandomFunctions {
@@ -25,7 +26,11 @@ export class RandomFunctions {
     private snapshot(): Structure {
         const state = this.stream.state;
         const words = new MultiArray([1, 4]);
-        words.array[0] = state.words.map((word) => Complex.create(word));
+        MultiArrayStorage.writeRow(
+            words,
+            0,
+            state.words.map((word) => Complex.create(word)),
+        );
         MultiArray.setType(words);
         return new Structure({ Type: new CharString(RandomStream.type), Seed: Complex.create(state.seed), State: words });
     }

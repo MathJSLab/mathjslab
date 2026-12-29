@@ -12,14 +12,6 @@ JSDoc comments.
 
 Table of symbolic aliases recognized by the lexer/parser layer.
 
-## AnonymousFunctionHandle
-
-- Kind: `type`
-- Source: `src/FunctionHandle.ts`
-
-Function handle whose absent identifier selects its captured anonymous
-expression.
-
 ## AssignmentOperation
 
 - Kind: `interface`
@@ -54,13 +46,6 @@ Binary operation.
 - Source: `src/AST.ts`
 
 Binary expression operators excluding assignment and unary forms.
-
-## BinaryMathOperation
-
-- Kind: `type`
-- Source: `src/MathOperation.ts`
-
-Binary mathematical operations.
 
 ## BinaryOperation
 
@@ -190,13 +175,6 @@ Runtime value for the built-in `ClassName.empty` static method.
 
 Runtime metadata for an enumeration member declared in an `enumeration` block.
 
-## ClassEnumerationTable
-
-- Kind: `type`
-- Source: `src/ClassDefinition.ts`
-
-Enumeration lookup table keyed by enumeration member name.
-
 ## ClassEnumerationValue
 
 - Kind: `class`
@@ -224,24 +202,6 @@ Runtime metadata for an event declared in an `events` block.
 - Source: `src/ClassEventListener.ts`
 
 Runtime listener object returned by event subscription APIs.
-
-## ClassEventListenerKind
-
-- Kind: `type`
-- Source: `src/ClassEventListener.ts`
-
-Distinguishes ordinary event listeners from observable-property listeners.
-
-## ClassEventSource
-
-- Kind: `type`
-- Source: `src/ClassEventListener.ts`
-
-Minimal source-object contract stored by event listeners.
-
-The concrete runtime object is a `ClassInstance`, but listeners only need the
-defining class name for display and the original object identity for callback
-dispatch. Keeping this structural avoids a module cycle with `ClassInstance`.
 
 ## ClassInstance
 
@@ -323,13 +283,6 @@ Base class for MATLAB-like class meta objects.
 
 Meta object representing a class property.
 
-## ClassMetaPropertyValue
-
-- Kind: `type`
-- Source: `src/ClassMeta.ts`
-
-Runtime values exposed by public MATLAB-like `meta.*` properties.
-
 ## ClassMethodDefinition
 
 - Kind: `interface`
@@ -344,13 +297,6 @@ Runtime metadata for a method declared in a `methods` block.
 
 Method lookup table keyed by method name.
 
-## ClassPropertyDefaultEvaluator
-
-- Kind: `type`
-- Source: `src/ClassInstance.ts`
-
-Callback used to evaluate property default expressions at construction time.
-
 ## ClassPropertyDefinition
 
 - Kind: `interface`
@@ -364,13 +310,6 @@ Runtime metadata for a property declared in a `properties` block.
 - Source: `src/ClassPropertyEvent.ts`
 
 Runtime value compatible with MATLAB's `event.PropertyEvent` shape.
-
-## ClassPropertyTable
-
-- Kind: `type`
-- Source: `src/ClassDefinition.ts`
-
-Property lookup table keyed by property name.
 
 ## ClassSectionKind
 
@@ -460,14 +399,6 @@ An arbitrary precision complex number library.
 
 - https://mathworld.wolfram.com/ComplexNumber.html
 
-## ComplexDecimalStatic
-
-- Kind: `type`
-- Source: `src/ComplexDecimal.ts`
-
-The static type ensures compatibility with the contract
-(TypeOfComplex.ComplexInterface).
-
 ## ComplexNumber
 
 - Kind: `class`
@@ -480,14 +411,6 @@ An native `number` type complex number library.
 ## References
 
 - https://mathworld.wolfram.com/ComplexNumber.html
-
-## ComplexNumberStatic
-
-- Kind: `type`
-- Source: `src/ComplexNumber.ts`
-
-The static type ensures compatibility with the contract
-(TypeOfComplex.ComplexInterface).
 
 ## ComplexType
 
@@ -653,21 +576,6 @@ Value accepted after an explicit expression-boundary validation.
 `eval`/`evalin` and lazy return lists. New ordinary expression slots should
 prefer `StrictNodeExpr` when they do not need that carrier.
 
-## format
-
-- Kind: `constant`
-- Source: `src/MathML.ts`
-
-Public alias of the MathML formatter registry used to extend mathematical
-rendering.
-
-## FormatArgument
-
-- Kind: `type`
-- Source: `src/MathML.ts`
-
-Generic MathML formatting function.
-
 ## FormatFunctionUnion
 
 - Kind: `type`
@@ -675,13 +583,6 @@ Generic MathML formatting function.
 
 Union of all function signatures and generic MathML formatting function
 signature.
-
-## FormatRegistry
-
-- Kind: `interface`
-- Source: `src/MathML.ts`
-
-Format registry function signatures.
 
 ## FormatRegistryUnion
 
@@ -763,16 +664,6 @@ This enables proper implementation of:
 - https://docs.octave.org/latest/Anonymous-Functions.html
 - https://en.wikipedia.org/wiki/Closure_(computer_programming)
 
-## FunctionHandleClosure
-
-- Kind: `type`
-- Source: `src/FunctionHandle.ts`
-
-Captured lexical environment for named local/nested handles and lambdas.
-
-The interpreter owns the concrete scope implementation. Function handles keep
-the closure opaquely and hand it back to dispatch/introspection code.
-
 ## FunctionHelpText
 
 - Kind: `type`
@@ -845,16 +736,6 @@ Host response consumed once when the suspended operation resumes.
 
 Increment and decrement operator handler type.
 
-## IndexArgument
-
-- Kind: `type`
-- Source: `src/MultiArray.ts`
-
-Runtime values accepted by native MATLAB/Octave array indexing.
-
-Parser nodes, structures, class objects, and arbitrary expression results must
-be reduced or rejected before they enter the low-level indexing engine.
-
 ## IndexingDelimiterType
 
 - Kind: `type`
@@ -896,13 +777,6 @@ All extension points are explicit so the engine remains browser-compatible:
 callers can inject aliases, built-ins, command-form functions, and class
 sources without requiring ambient filesystem or module loading.
 
-## KeyOfFormatRegistry
-
-- Kind: `type`
-- Source: `src/MathML.ts`
-
-Format registry function names (keys).
-
 ## KeyOfFormatRegistryUnion
 
 - Kind: `type`
@@ -910,14 +784,6 @@ Format registry function names (keys).
 
 Keys of union of format functions registry and generic format functions
 registry.
-
-## KeyOfTypeOfMathOperation
-
-- Kind: `type`
-- Source: `src/MathOperation.ts`
-
-Key of type `MathOperation`. Keys of the `MathOperation` class that are static
-methods.
 
 ## LinearAlgebra
 
@@ -938,13 +804,6 @@ internal helper methods may expose more algorithm-specific shapes.
 - [Linear Algebra at Wolfram MathWorld](https://mathworld.wolfram.com/LinearAlgebra.html)
 - [Fundamental Theorem of Linear Algebra at Wolfram MathWorld](https://mathworld.wolfram.com/FundamentalTheoremofLinearAlgebra.html)
 - [Linear algebra at Wikipedia](https://en.wikipedia.org/wiki/Linear_algebra)
-
-## LinearAlgebraConfigKeyTable
-
-- Kind: `constant`
-- Source: `src/LinearAlgebra.ts`
-
-Public list of accepted `LinearAlgebra.set` configuration keys.
 
 ## MathJSLabRuntime
 
@@ -1013,13 +872,6 @@ Here are some references used to create this code:
 - [iMathEQ - Online Mathematics Formula Editor](https://www.imatheq.com/)
 - [MathJax - Beautiful and accessible math in all browsers](https://www.mathjax.org/)
 
-## MathObject
-
-- Kind: `type`
-- Source: `src/MathOperation.ts`
-
-Generic mathematical object.
-
 ## MathOperation
 
 - Kind: `class`
@@ -1029,12 +881,12 @@ Generic mathematical object.
 
 Mathematical operations on generic elements.
 
-## MathOperationType
+## MatrixRef
 
 - Kind: `type`
-- Source: `src/MathOperation.ts`
+- Source: `src/ArrayReference.ts`
 
-Unary mathematical operations.
+Column-major matrix, possibly a submatrix of a larger leading dimension.
 
 ## MultiArray
 
@@ -1044,10 +896,9 @@ Unary mathematical operations.
 MATLAB/Octave-like multidimensional array container.
 
 `dimension` stores MATLAB-style shape metadata: `[rows, columns, pages, ...]`.
-The backing `array` is a two-dimensional row-major page-flattened structure:
-rows for all pages are stacked into the first dimension, while columns remain
-the second dimension. Indexing helpers translate MATLAB column-major logical
-indexing semantics into this internal representation.
+The backing `array` is one generic JavaScript Array in column-major order. The
+first dimension varies fastest; subsequent pages follow consecutively.
+Presentation row/column coordinates are translated without retaining rows.
 
 `isCell` distinguishes ordinary arrays from cell arrays. Cell arrays preserve
 element identity and may contain nested arrays; ordinary arrays usually contain
@@ -1094,6 +945,13 @@ One declaration inside an `arguments` block.
 - Source: `src/AST.ts`
 
 Name forms accepted by `arguments` declarations.
+
+## NodeArrayLiteral
+
+- Kind: `interface`
+- Source: `src/AST.ts`
+
+Unevaluated matrix/cell syntax. Row ends count expressions, not value columns.
 
 ## NodeAssignmentTarget
 
@@ -1502,13 +1360,6 @@ Native number representation used for facade metadata and numeric conversions.
 
 Serializable creation settings, applied before native constants and ASTs exist.
 
-## NumLikeType
-
-- Kind: `type`
-- Source: `src/Complex.ts`
-
-Numeric facade input, including decimal and native-number compatible values.
-
 ## OperatorType
 
 - Kind: `type`
@@ -1854,28 +1705,6 @@ Structure arrays are represented as `MultiArray` values whose elements are
 `Structure` instances. A scalar `Structure` stores fields in a plain object
 keyed by field name.
 
-## StructureFieldValue
-
-- Kind: `type`
-- Source: `src/Structure.ts`
-
-Concrete runtime value that may be stored in a structure field.
-
-## toNumber
-
-- Kind: `constant`
-- Source: `src/Complex.ts`
-
-Converts a facade input to a native number, accepting native precision and
-range limits.
-
-## UnaryMathOperation
-
-- Kind: `type`
-- Source: `src/MathOperation.ts`
-
-Unary mathematical operations.
-
 ## UnaryOperation
 
 - Kind: `type`
@@ -1903,3 +1732,10 @@ Right unary operation node.
 - Source: `src/AST.ts`
 
 Forward-reference dependency table keyed by identifier.
+
+## VectorRef
+
+- Kind: `type`
+- Source: `src/ArrayReference.ts`
+
+A borrowed segment of an ordinary array. Metadata never owns or copies slots.

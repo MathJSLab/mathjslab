@@ -1,5 +1,8 @@
+import { type MatrixRef, type VectorRef, vectorRef, vectorMap } from './ArrayReference';
+import { MatrixStorage } from './MatrixStorage';
 import { Complex, ComplexType } from './Complex';
 import { type ElementType, MultiArray } from './MultiArray';
+import { MultiArrayStorage } from './MultiArrayStorage';
 
 /**
  * Runtime configuration for BLAS helper implementations.
@@ -54,90 +57,15 @@ type TransType = 'N' | 'T' | 'C';
  * - [BLAS Quick Reference Guide](https://www.netlib.org/blas/blas.pdf)
  * - https://github.com/Reference-LAPACK/lapack/tree/master/BLAS/SRC
  *
- * ## MathJSLab — BLAS / LAPACK Internal Data Layout Conventions
- *
- * This file implements BLAS-like routines adapted to the internal
- * data representation of the MathJSLab engine.
- *
- * **IMPORTANT — DATA LAYOUT AND SEMANTIC CONVENTIONS**
- *
- * ### 1) Matrix storage (ComplexType[][])
- *
- * - All matrices are stored in ROW-MAJOR order.
- * - A matrix entry A[i][j] corresponds to:
- *     row    = i
- *     column = j
- * - This is the opposite of MATLAB / Octave, which use column-major
- *   storage. No implicit transpositions are performed.
- *
- * - The canonical matrix type used by BLAS routines is:
- *     ComplexType[][]
- *
- * - MultiArray is considered a higher-level container and should
- *   not be used as a primary BLAS argument unless strictly necessary.
- *
- * ### 2) Vector storage (ComplexType[])
- *
- * - Vectors are stored as plain one-dimensional arrays:
- *     ComplexType[]
- *
- * - A ComplexType[] DOES NOT carry an intrinsic orientation.
- *   Its mathematical interpretation (row or column vector)
- *   is defined EXCLUSIVELY by the BLAS routine that receives it.
- *
- * - Every BLAS routine that accepts vectors MUST document whether
- *   each vector is interpreted as:
- *     - a column vector (m x 1), or
- *     - a row vector    (1 x n)
- *
- *
- * ### 3) Vector ↔ Matrix correspondence (row-major logic)
- *
- * Given a vector v: ComplexType[] of length m:
- *
- * - Column vector (m x 1):
- *     V = v.map(value => [value])
- *
- * - Row vector (1 x m):
- *     V = [ v ]
- *
- * **NOTE**:
- * - This construction is the logical inverse of MATLAB / Octave
- *   due to the row-major layout.
- *
- *
- * ### 4) BLAS Level-2 and Level-3 semantics
- *
- * - Level-2 routines (gemv, ger, trsv, etc.) interpret vectors
- *   according to the mathematical operation being implemented.
- *
- *   Examples:
- *   - gemv:
- *       A: m x n
- *       x: length n, interpreted as column vector
- *       y: length m, interpreted as column vector
- *
- *   - ger / geru / gerc:
- *       x: length m, interpreted as column vector
- *       y: length n, interpreted as row vector
- *
- * - Level-3 routines (gemm, trsm, etc.) operate exclusively on
- *   matrices and are independent of column-major vs row-major
- *   storage, provided indexing is consistent.
- *
- *
- * ### 5) Design goal
- *
- * These conventions are mandatory and must be preserved across
- * all BLAS and LAPACK implementations in MathJSLab in order to:
- *
- * - avoid implicit transpositions,
- * - prevent MATLAB/Octave mental-model leakage,
- * - ensure correctness of higher-level linear algebra algorithms,
- * - allow predictable performance and cache-friendly access patterns.
- *
- * Any new BLAS or LAPACK routine added to this file MUST comply
- * with the conventions stated above.
+ * Matrices use MatrixRef<ComplexType>: data[offset + i + j*leadingDimension].
+ * Vectors use VectorRef<ComplexType>: data[offset + i*increment]. Both borrow
+ * the canonical column-major Array; rows, columns and submatrices require only
+ * metadata, without packing, implicit transposition or a publication buffer.
+ * Submatrices retain their parent's leading dimension. Signed vector increments
+ * start at the descriptor's explicit first offset. Callers keep descriptors valid
+ * throughout a call and must respect each routine's mutation/aliasing contract.
+ * Array slots contain complex objects; no binary ABI or object contiguity is implied.
+ * Existing arithmetic, branch behavior and copy protocols remain intentional.
  */
 abstract class BLAS {
     /**
@@ -177,24 +105,27 @@ abstract class BLAS {
      */
 
     /**
-     * BLAS AXPY generalized to row-major matrix storage: `Y <- alpha * X + Y`.
+     * BLAS AXPY generalized to column-major matrix storage: `Y <- alpha * X + Y`.
      *
      * `Y` is modified in place and returned for convenience. Both matrices must
-     * have the same row-major shape.
+     * have the same matrix shape.
      *
      * @param alpha Complex scalar multiplier.
      * @param X Source matrix.
      * @param Y Target matrix, modified in place.
      * @returns The mutated `Y` matrix.
      */
-    public static readonly axpy = (alpha: ComplexType, X: ComplexType[][], Y: ComplexType[][]): ComplexType[][] => {
-        const m = X.length;
-        const n = X[0].length;
+    public static readonly axpy = (alpha: ComplexType, X: MatrixRef<ComplexType>, Y: MatrixRef<ComplexType>): MatrixRef<ComplexType> => {
+        const m = X.rows;
+        const n = MatrixStorage.requiredColumns(X);
         for (let i = 0; i < m; i++) {
-            const Xi = X[i] as ComplexType[];
-            const Yi = Y[i] as ComplexType[];
+            const Xi = MatrixStorage.row(X, i) as VectorRef<ComplexType>;
+            const Yi = MatrixStorage.row(Y, i) as VectorRef<ComplexType>;
             for (let j = 0; j < n; j++) {
-                Yi[j] = Complex.add(Yi[j], Complex.mul(alpha, Xi[j]) as ComplexType) as ComplexType;
+                Yi.data[Yi.offset + j * Yi.increment] = Complex.add(
+                    Yi.data[Yi.offset + j * Yi.increment],
+                    Complex.mul(alpha, Xi.data[Xi.offset + j * Xi.increment]) as ComplexType,
+                ) as ComplexType;
             }
         }
         return Y;
@@ -204,57 +135,34 @@ abstract class BLAS {
      * BLAS SCAL: scales a vector by a scalar.
      *
      * Performs the operation:
-     *   x[i] ← alpha * x[i],  i = start, ..., end - 1
+     *   x[i] ← alpha * x[i],  i = 0, ..., x.length - 1
      *
      * The operation is performed in-place.
      *
      * NOTE:
      * - The vector x is interpreted as a column vector (n×1),
-     *   stored in row-major order.
+     *   referenced by a VectorRef.
      *
      * @param alpha Complex scalar multiplier
      * @param x Vector to be scaled (in-place)
-     * @param start Starting index (inclusive)
-     * @param end Ending index (exclusive)
      */
-    public static readonly scal = (alpha: ComplexType, x: ComplexType[], start: number, end: number): void => {
-        if (Complex.realToNumber(Complex.eq(alpha, Complex.zero()))) {
-            for (let i = start; i < end; i++) {
-                x[i] = Complex.zero();
-            }
-            return;
-        }
-
-        if (Complex.realToNumber(Complex.eq(alpha, Complex.one()))) {
-            return;
-        }
-
-        for (let i = start; i < end; i++) {
-            x[i] = Complex.mul(alpha, x[i]);
+    public static readonly scal = (alpha: ComplexType, x: VectorRef<ComplexType>): void => {
+        for (let i = 0; i < x.length; i++) {
+            const p = x.offset + i * x.increment;
+            x.data[p] = Complex.mul(alpha, x.data[p]);
         }
     };
 
     /**
-     * Deep-copy a raw BLAS vector or row-major matrix.
+     * Deep-copy a raw BLAS vector or column-major matrix.
      *
-     * The function assumes a rectangular matrix when `A[0]` is an array. It
-     * preserves the vector-versus-matrix shape and copies every complex cell so
+     * The descriptor determines the vector-versus-matrix shape. It copies every complex cell so
      * callers can mutate the result without aliasing the source.
      *
-     * @param A Raw complex vector or row-major matrix.
+     * @param A Raw complex vector or column-major matrix.
      * @returns A shape-preserving deep copy.
      */
-    public static readonly copy = (A: ComplexType[][] | ComplexType[]): ComplexType[][] | ComplexType[] => {
-        if (Array.isArray(A)) {
-            return Array.isArray(A[0])
-                ? Array.from({ length: (A as ComplexType[][]).length }, (_, i) =>
-                      Array.from({ length: (A as ComplexType[][])[0].length }, (_, j) => Complex.copy((A as ComplexType[][])[i][j])),
-                  )
-                : Array.from({ length: (A as ComplexType[]).length }, (_, i) => Complex.copy((A as ComplexType[])[i]));
-        } else {
-            throw new Error(`BLAS.copy: invalid argument`);
-        }
-    };
+    public static readonly copy = copyNumericStorage;
 
     /**
      * Unconjugated dot product of two complex vectors.
@@ -268,11 +176,11 @@ abstract class BLAS {
      * @param y Complex vector
      * @returns Complex dot product
      */
-    public static readonly dotu = (x: ComplexType[], y: ComplexType[]): ComplexType => {
+    public static readonly dotu = (x: VectorRef<ComplexType>, y: VectorRef<ComplexType>): ComplexType => {
         const n = x.length;
         let sum = Complex.zero();
         for (let i = 0; i < n; i++) {
-            Complex.mulAndSumTo(sum, x[i] as ComplexType, y[i] as ComplexType);
+            Complex.mulAndSumTo(sum, x.data[x.offset + i * x.increment] as ComplexType, y.data[y.offset + i * y.increment] as ComplexType);
         }
         return sum;
     };
@@ -309,11 +217,11 @@ abstract class BLAS {
      * @param y Complex vector
      * @returns Complex dot product
      */
-    public static readonly dotc = (x: ComplexType[], y: ComplexType[]): ComplexType => {
+    public static readonly dotc = (x: VectorRef<ComplexType>, y: VectorRef<ComplexType>): ComplexType => {
         const n = x.length;
         let sum = Complex.zero();
         for (let i = 0; i < n; i++) {
-            Complex.mulAndSumTo(sum, Complex.conj(x[i] as ComplexType), y[i] as ComplexType);
+            Complex.mulAndSumTo(sum, Complex.conj(x.data[x.offset + i * x.increment] as ComplexType), y.data[y.offset + i * y.increment] as ComplexType);
         }
         return sum;
     };
@@ -330,12 +238,12 @@ abstract class BLAS {
      * @param m number of rows in R (or row limit)
      * @returns ComplexType representing the real value sum_i |R[i,col]|^2
      */
-    public static readonly nrm2sq = (R: MultiArray, col: number, startRow: number, m: number): ComplexType => {
+    public static readonly nrm2sq = (x: VectorRef<ComplexType>): ComplexType => {
         let s = Complex.zero();
-        for (let i = startRow; i < m; i++) {
-            Complex.mulAndSumTo(s, R.array[i][col] as ComplexType, Complex.conj(R.array[i][col] as ComplexType));
+        for (let i = 0; i < x.length; i++) {
+            const v = x.data[x.offset + i * x.increment];
+            Complex.mulAndSumTo(s, v, Complex.conj(v));
         }
-        // s should be real-valued (imag == 0) but kept as ComplexType for consistency
         return Complex.create(s.re);
     };
 
@@ -363,12 +271,12 @@ abstract class BLAS {
      * @param x Vector of ComplexType
      * @returns Euclidean norm as a real ComplexType
      */
-    public static readonly nrm2 = (x: ComplexType[]): ComplexType => {
+    public static readonly nrm2 = (x: VectorRef<ComplexType>): ComplexType => {
         let scale = Complex.zero(); // real >= 0
         let sumsq = Complex.one(); // real >= 1
 
         for (let i = 0; i < x.length; i++) {
-            const xi = x[i] as ComplexType;
+            const xi = x.data[x.offset + i * x.increment] as ComplexType;
 
             // const re = Complex.absReal(xi);
             // const im = Complex.absImag(xi);
@@ -417,11 +325,11 @@ abstract class BLAS {
      * Computes:
      *      y := alpha * A * x + beta * y
      *
-     * Matrix A is row-major (ComplexType[][]).
+     * Matrix A is a borrowed column-major descriptor.
      * Vectors x and y are ComplexType[].
      * Offsets allow operating on submatrices and subvectors (LAPACK-style).
      *
-     * @param A     Matrix (row-major)
+     * @param A     Matrix descriptor
      * @param m     Number of rows of submatrix A
      * @param n     Number of columns of submatrix A
      * @param rowA  Starting row offset in A
@@ -434,35 +342,45 @@ abstract class BLAS {
      * @param beta  Scalar multiplier for y
      */
     public static readonly gemv = (
-        A: ComplexType[][],
-        m: number,
-        n: number,
-        rowA: number,
-        colA: number,
-        x: ComplexType[],
-        rowX: number,
-        y: ComplexType[],
-        rowY: number,
+        A: MatrixRef<ComplexType>,
+        x: VectorRef<ComplexType>,
+        y: VectorRef<ComplexType>,
         alpha: ComplexType,
         beta: ComplexType,
         trans: 'N' | 'T' | 'C' = 'N',
     ): void => {
+        const m = A.rows,
+            n = A.columns,
+            rowA = 0,
+            colA = 0,
+            rowX = 0,
+            rowY = 0;
+
         const lenY = trans === 'N' ? m : n;
         const lenDot = trans === 'N' ? n : m;
 
         // y := beta * y
         for (let i = 0; i < lenY; i++) {
-            y[rowY + i] = Complex.eq(beta, Complex.zero()) ? Complex.zero() : Complex.eq(beta, Complex.one()) ? y[rowY + i] : Complex.mul(beta, y[rowY + i]);
+            y.data[y.offset + (rowY + i) * y.increment] = Complex.eq(beta, Complex.zero())
+                ? Complex.zero()
+                : Complex.eq(beta, Complex.one())
+                  ? y.data[y.offset + (rowY + i) * y.increment]
+                  : Complex.mul(beta, y.data[y.offset + (rowY + i) * y.increment]);
         }
 
         // y += alpha * op(A) * x
         for (let i = 0; i < lenY; i++) {
             let acc = Complex.zero();
             for (let j = 0; j < lenDot; j++) {
-                const aij = trans === 'N' ? A[rowA + i][colA + j] : trans === 'T' ? A[rowA + j][colA + i] : Complex.conj(A[rowA + j][colA + i]);
-                Complex.mulAndSumTo(acc, aij, x[rowX + j]);
+                const aij =
+                    trans === 'N'
+                        ? A.data[A.offset + (rowA + i) + (colA + j) * A.leadingDimension]
+                        : trans === 'T'
+                          ? A.data[A.offset + (rowA + j) + (colA + i) * A.leadingDimension]
+                          : Complex.conj(A.data[A.offset + (rowA + j) + (colA + i) * A.leadingDimension]);
+                Complex.mulAndSumTo(acc, aij, x.data[x.offset + (rowX + j) * x.increment]);
             }
-            Complex.mulAndSumTo(y[rowY + i], alpha, acc);
+            Complex.mulAndSumTo(y.data[y.offset + (rowY + i) * y.increment], alpha, acc);
         }
     };
 
@@ -478,83 +396,42 @@ abstract class BLAS {
      * This is the BLAS Level-2 TRSV analogue.
      *
      * NOTE:
-     * - x is interpreted as a column vector (n×1), even though it is stored
-     *   as a 1D array in row-major order.
+     * - x is interpreted as a column vector (n×1), addressed through its offset
+     *   and signed increment.
      *
-     * @param A Triangular matrix (n × n), row-major
+     * @param A Triangular matrix (n × n), column-major
      * @param x Right-hand side vector (length n), interpreted as column
      * @param opts Options: uplo, transA, unitDiagonal
      * @returns Solution vector x (length n)
      */
     public static readonly trsv = (
-        A: ComplexType[][],
-        x: ComplexType[],
-        opts: {
-            uplo: 'lower' | 'upper';
-            transA: 'N' | 'T' | 'C';
-            unitDiagonal: boolean;
-        },
-    ): ComplexType[] => {
-        const n = A.length;
-        // --- Dimension checks ---
-        if (A.some((row) => row.length !== n)) {
-            throw new Error('BLAS.trsv: A must be square.');
-        }
-        if (x.length !== n) {
-            throw new Error('BLAS.trsv: x has incompatible dimension.');
-        }
-        // --- Interpret x as an n×1 matrix ---
-        const B: ComplexType[][] = Array.from({ length: n }, (_, i) => [x[i]]);
-        const X = BLAS.trsm(A, B, {
-            side: 'left',
-            uplo: opts.uplo,
-            transA: opts.transA,
-            unitDiagonal: opts.unitDiagonal,
-        });
-        // --- Extract solution vector ---
-        return X.map((row: ComplexType[]) => row[0]);
+        A: MatrixRef<ComplexType>,
+        x: VectorRef<ComplexType>,
+        opts: { uplo: 'lower' | 'upper'; transA: 'N' | 'T' | 'C'; unitDiagonal: boolean },
+    ): VectorRef<ComplexType> => {
+        const n = A.rows;
+        if (A.columns !== n) throw new Error('BLAS.trsv: A must be square.');
+        if (x.length !== n) throw new Error('BLAS.trsv: x has incompatible dimension.');
+        const B = MatrixStorage.create(n, 1, (i) => x.data[x.offset + i * x.increment]);
+        const X = BLAS.trsm(A, B, { side: 'left', ...opts });
+        return vectorRef(X.data, X.offset, X.rows);
     };
 
     /**
      * Rank-1 update `A := A + alpha * x * y^H`
      * For complex-case conjugate on second vector (gerc style).
-     * A: m x n as ComplexType[][], x length m, y length n
+     * A: m x n as MatrixRef<ComplexType>, x length m, y length n
      *
      * @param A Base matrix updated in place.
-     * @param startRow First row of the `A` block to update.
-     * @param startCol First column of the `A` block to update.
-     * @param m Length of vector `x`.
-     * @param n Length of vector `y`.
      * @param alpha
-     * @param xA Matrix storage containing vector `x`.
-     * @param xRow First row of vector `x`.
-     * @param xCol Column of vector `x`.
-     * @param yA Matrix storage containing vector `y`.
-     * @param yRow First row of vector `y`.
-     * @param yCol Column of vector `y`.
+     * @param x Borrowed vector of length A.rows.
+     * @param y Borrowed vector of length A.columns.
      */
-    public static readonly ger = (
-        A: ComplexType[][],
-        startRow: number,
-        startCol: number,
-        m: number,
-        n: number,
-        alpha: ComplexType,
-        xA: ComplexType[][],
-        xRow: number,
-        xCol: number,
-        yA: ComplexType[][],
-        yRow: number,
-        yCol: number,
-    ): void => {
+    public static readonly ger = (A: MatrixRef<ComplexType>, alpha: ComplexType, x: VectorRef<ComplexType>, y: VectorRef<ComplexType>): void => {
         if (Complex.realIsZero(Complex.abs(alpha))) return;
-        for (let i = 0; i < m; i++) {
-            const xi = xA[xRow + i][xCol] as ComplexType;
-            const alphaXi = Complex.mul(alpha, xi);
-            const Ai = A[startRow + i];
-            for (let j = 0; j < n; j++) {
-                Complex.mulAndSumTo(Ai[startCol + j] as ComplexType, alphaXi, Complex.conj(yA[yRow + j][yCol] as ComplexType));
-            }
+        for (let i = 0; i < A.rows; i++) {
+            const alphaXi = Complex.mul(alpha, x.data[x.offset + i * x.increment]);
+            for (let j = 0; j < A.columns; j++) Complex.mulAndSumTo(A.data[A.offset + i + j * A.leadingDimension], alphaXi, Complex.conj(y.data[y.offset + j * y.increment]));
         }
     };
 
@@ -564,15 +441,18 @@ abstract class BLAS {
      *
      * This corresponds to BLAS GERU.
      */
-    public static readonly geru = (x: ComplexType[], y: ComplexType[], alpha: ComplexType, C: ComplexType[][], i0: number, j0: number): void => {
+    public static readonly geru = (x: VectorRef<ComplexType>, y: VectorRef<ComplexType>, alpha: ComplexType, C: MatrixRef<ComplexType>): void => {
+        const i0 = 0,
+            j0 = 0;
+
         if (Complex.realIsZero(Complex.abs(alpha))) return;
 
         for (let i = 0; i < x.length; i++) {
-            const xi = x[i];
-            const Ci = C[i0 + i];
+            const xi = x.data[x.offset + i * x.increment];
+            const Ci = MatrixStorage.row(C, i0 + i);
             for (let j = 0; j < y.length; j++) {
                 // Ci[j0 + j] += alpha * xi * y[j]
-                Complex.mulAndSumTo(Ci[j0 + j], alpha, Complex.mul(xi, y[j]));
+                Complex.mulAndSumTo(Ci.data[Ci.offset + (j0 + j) * Ci.increment], alpha, Complex.mul(xi, y.data[y.offset + j * y.increment]));
             }
         }
     };
@@ -581,16 +461,22 @@ abstract class BLAS {
      * Complex rank-1 update with conjugation on `y`
      * > > `C := C + alpha * x * y^H`
      *
-     * @param x `ComplexType[]` vector with length `m`.
-     * @param y `ComplexType[]` vector with length `n`.
-     * @param C `ComplexType[][]` [`m x n`] (complex)
+     * @param x Borrowed vector with length `m`.
+     * @param y Borrowed vector with length `n`.
+     * @param C Column-major matrix descriptor [`m x n`] (complex).
      */
-    public static readonly gerc = (x: ComplexType[], y: ComplexType[], alpha: ComplexType, C: ComplexType[][], rowOffset = 0, colOffset = 0): void => {
+    public static readonly gerc = (x: VectorRef<ComplexType>, y: VectorRef<ComplexType>, alpha: ComplexType, C: MatrixRef<ComplexType>): void => {
+        const rowOffset = 0,
+            colOffset = 0;
+
         for (let i = 0; i < x.length; i++) {
-            const xi = x[i];
-            const Ci = C[rowOffset + i];
+            const xi = x.data[x.offset + i * x.increment];
+            const Ci = MatrixStorage.row(C, rowOffset + i);
             for (let j = 0; j < y.length; j++) {
-                Ci[colOffset + j] = Complex.add(Ci[colOffset + j], Complex.mul(alpha, Complex.mul(xi, Complex.conj(y[j]))));
+                Ci.data[Ci.offset + (colOffset + j) * Ci.increment] = Complex.add(
+                    Ci.data[Ci.offset + (colOffset + j) * Ci.increment],
+                    Complex.mul(alpha, Complex.mul(xi, Complex.conj(y.data[y.offset + j * y.increment]))),
+                );
             }
         }
     };
@@ -610,12 +496,12 @@ abstract class BLAS {
         const xFlat: ComplexType[] = [];
         for (let i = 0; i < MultiArray.linearLength(x); i++) {
             const [row, col] = MultiArray.linearIndexToMultiArrayRowColumn(x.dimension[0], x.dimension[1], i);
-            xFlat.push(x.array[row][col] as ComplexType);
+            xFlat.push(x.array[MultiArrayStorage.rowColumnIndex(x.dimension, row, col)] as ComplexType);
         }
         const yFlat: ComplexType[] = [];
         for (let j = 0; j < MultiArray.linearLength(y); j++) {
             const [row, col] = MultiArray.linearIndexToMultiArrayRowColumn(y.dimension[0], y.dimension[1], j);
-            yFlat.push(y.array[row][col] as ComplexType);
+            yFlat.push(y.array[MultiArrayStorage.rowColumnIndex(y.dimension, row, col)] as ComplexType);
         }
         const m = xFlat.length;
         const n = yFlat.length;
@@ -627,10 +513,10 @@ abstract class BLAS {
             const xiConj = Complex.conj(xFlat[i]);
             for (let j = 0; j < n; j++) {
                 const prod = Complex.mul(xiConj, yFlat[j]);
-                if (!C.array[i][j]) {
-                    C.array[i][j] = Complex.copy(prod);
+                if (!C.array[MultiArrayStorage.rowColumnIndex(C.dimension, i, j)]) {
+                    C.array[MultiArrayStorage.rowColumnIndex(C.dimension, i, j)] = Complex.copy(prod);
                 } else {
-                    C.array[i][j] = Complex.add(C.array[i][j] as ComplexType, prod);
+                    C.array[MultiArrayStorage.rowColumnIndex(C.dimension, i, j)] = Complex.add(C.array[MultiArrayStorage.rowColumnIndex(C.dimension, i, j)] as ComplexType, prod);
                 }
             }
         }
@@ -658,16 +544,19 @@ abstract class BLAS {
         const pageLengthC = C.dimension[0] * C.dimension[1];
         for (let iLin = 0; iLin < m; iLin++) {
             const [xRow, xCol] = MultiArray.linearIndexToMultiArrayRowColumn(x.dimension[0], x.dimension[1] || 1, iLin);
-            const xiConj = Complex.conj(x.array[xRow][xCol] as ComplexType);
+            const xiConj = Complex.conj(x.array[MultiArrayStorage.rowColumnIndex(x.dimension, xRow, xCol)] as ComplexType);
             for (let jLin = 0; jLin < n; jLin++) {
                 const [yRow, yCol] = MultiArray.linearIndexToMultiArrayRowColumn(y.dimension[0], y.dimension[1] || 1, jLin);
-                const yVal = y.array[yRow][yCol] as ComplexType;
-                // Map to physical indices in C
+                const yVal = y.array[MultiArrayStorage.rowColumnIndex(y.dimension, yRow, yCol)] as ComplexType;
+                // Map to presentation row/column coordinates in C
                 const [cRow, cCol] = MultiArray.linearIndexToMultiArrayRowColumn(C.dimension[0], C.dimension[1], iLin + jLin * m);
-                if (!C.array[cRow][cCol]) {
-                    C.array[cRow][cCol] = Complex.mul(xiConj, yVal);
+                if (!C.array[MultiArrayStorage.rowColumnIndex(C.dimension, cRow, cCol)]) {
+                    C.array[MultiArrayStorage.rowColumnIndex(C.dimension, cRow, cCol)] = Complex.mul(xiConj, yVal);
                 } else {
-                    C.array[cRow][cCol] = Complex.add(C.array[cRow][cCol] as ComplexType, Complex.mul(xiConj, yVal));
+                    C.array[MultiArrayStorage.rowColumnIndex(C.dimension, cRow, cCol)] = Complex.add(
+                        C.array[MultiArrayStorage.rowColumnIndex(C.dimension, cRow, cCol)] as ComplexType,
+                        Complex.mul(xiConj, yVal),
+                    );
                 }
             }
         }
@@ -706,16 +595,26 @@ abstract class BLAS {
      * @param jj..jMax col range in `B` and `R` / resulting columns (`j`)
      * @param kk..kMax inner dimension range (columns of `A` / rows of `B`)
      */
-    public static readonly gemm_kernel = (A: ComplexType[][], B: ComplexType[][], R: ComplexType[][], ii: number, iMax: number, jj: number, jMax: number, kk: number, kMax: number): void => {
+    public static readonly gemm_kernel = (
+        A: MatrixRef<ComplexType>,
+        B: MatrixRef<ComplexType>,
+        R: MatrixRef<ComplexType>,
+        ii: number,
+        iMax: number,
+        jj: number,
+        jMax: number,
+        kk: number,
+        kMax: number,
+    ): void => {
         for (let i = ii; i < iMax; i++) {
-            const Ai = A[i];
-            const Ri = R[i];
+            const Ai = MatrixStorage.row(A, i);
+            const Ri = MatrixStorage.row(R, i);
             for (let j = jj; j < jMax; j++) {
-                let sum = Ri[j] ?? Complex.zero();
+                let sum = Ri.data[Ri.offset + j * Ri.increment] ?? Complex.zero();
                 for (let k = kk; k < kMax; k++) {
-                    Complex.mulAndSumTo(sum as ComplexType, Ai[k] as ComplexType, B[k][j] as ComplexType);
+                    Complex.mulAndSumTo(sum as ComplexType, Ai.data[Ai.offset + k * Ai.increment] as ComplexType, B.data[B.offset + k + j * B.leadingDimension] as ComplexType);
                 }
-                Ri[j] = sum;
+                Ri.data[Ri.offset + j * Ri.increment] = sum;
             }
         }
     };
@@ -723,42 +622,34 @@ abstract class BLAS {
     /**
      * Complex general matrix-matrix multiplication. Hybrid
      * implementation: simple for small matrices, blocked for large ones. Uses
-     * `ComplexType` elements with fully preallocated rows.
+     * `ComplexType` elements with fully preallocated result positions.
      *
      * Computes:
      * > > `C := alpha * A * B + beta * C`
      *
      * Uses blocked multiplication for large matrices and simple triple loop for small ones.
      *
-     * A: `m x k`, B: `k x n`, C: `m x n` - all raw `ComplexType[][]`
+     * A: `m x k`, B: `k x n`, C: `m x n` - all `MatrixRef<ComplexType>`
      * Uses blocking on k dimension and on i/j using `BLAS.settings.blockSize`.
      *
      * @param alpha scalar multiplier for `A*B`
      * @param A left matrix (`m x k`)
-     * @param m number of rows of `A`
-     * @param k number of columns of `A` (and rows of `B`)
      * @param B right matrix (`k x n`)
-     * @param n number of columns of `B`
      * @param beta scalar multiplier for `C`
      * @param C result matrix (`m x n`), updated in-place
+     * @param blockSize Optional tile size, otherwise the configured size.
      */
-    public static readonly gemm = (
-        alpha: ComplexType,
-        A: ComplexType[][],
-        m: number,
-        k: number,
-        B: ComplexType[][],
-        n: number,
-        beta: ComplexType,
-        C: ComplexType[][],
-        blockSize?: number,
-    ): void => {
+    public static readonly gemm = (alpha: ComplexType, A: MatrixRef<ComplexType>, B: MatrixRef<ComplexType>, beta: ComplexType, C: MatrixRef<ComplexType>, blockSize?: number): void => {
+        const m = A.rows,
+            k = A.columns,
+            n = B.columns;
+
         // Quick return: if alpha == 0, scale C by beta and exit
         if (Complex.realIsZero(Complex.abs(alpha))) {
             for (let i = 0; i < m; i++) {
-                const Ci = C[i];
+                const Ci = MatrixStorage.row(C, i);
                 for (let j = 0; j < n; j++) {
-                    Ci[j] = Complex.mul(beta, Ci[j]);
+                    Ci.data[Ci.offset + j * Ci.increment] = Complex.mul(beta, Ci.data[Ci.offset + j * Ci.increment]);
                 }
             }
             return;
@@ -766,9 +657,9 @@ abstract class BLAS {
         // Step 1: scale C by beta if beta != 1
         if (!Complex.eq(beta, Complex.one())) {
             for (let i = 0; i < m; i++) {
-                const Ci = C[i];
+                const Ci = MatrixStorage.row(C, i);
                 for (let j = 0; j < n; j++) {
-                    Ci[j] = Complex.mul(beta, Ci[j]);
+                    Ci.data[Ci.offset + j * Ci.increment] = Complex.mul(beta, Ci.data[Ci.offset + j * Ci.increment]);
                 }
             }
         }
@@ -790,21 +681,21 @@ abstract class BLAS {
         } else {
             // Small matrices: simple triple loop
             for (let i = 0; i < m; i++) {
-                const Ai = A[i];
-                const Ci = C[i];
+                const Ai = MatrixStorage.row(A, i);
+                const Ci = MatrixStorage.row(C, i);
                 for (let j = 0; j < n; j++) {
                     let sum = Complex.zero();
                     for (let kk2 = 0; kk2 < k; kk2++) {
-                        Complex.mulAndSumTo(sum as ComplexType, Ai[kk2] as ComplexType, B[kk2][j] as ComplexType);
+                        Complex.mulAndSumTo(sum as ComplexType, Ai.data[Ai.offset + kk2 * Ai.increment] as ComplexType, B.data[B.offset + kk2 + j * B.leadingDimension] as ComplexType);
                     }
-                    Ci[j] = Complex.add(Ci[j] as ComplexType, Complex.mul(alpha, sum));
+                    Ci.data[Ci.offset + j * Ci.increment] = Complex.add(Ci.data[Ci.offset + j * Ci.increment] as ComplexType, Complex.mul(alpha, sum));
                 }
             }
         }
     };
 
     /**
-     * Blocked matrix multiply (row-major):
+     * Blocked matrix multiply (column-major):
      *
      * > > C := alpha * A * B + beta * C
      *
@@ -812,21 +703,28 @@ abstract class BLAS {
      * - B: k x n
      * - C: m x n
      *
-     * All matrices are raw ComplexType[][] in row-major order.
+     * All matrices directly reference column-major storage.
      *
      * blockSize controls the cache-tile size.
      */
-    public static readonly gemm_block = (A: ComplexType[][], B: ComplexType[][], C: ComplexType[][], alpha: ComplexType, beta: ComplexType, blockSize?: number): void => {
-        const m = A.length;
-        const kA = A[0]?.length ?? 0;
-        const kB = B.length;
-        const n = B[0]?.length ?? 0;
+    public static readonly gemm_block = (
+        A: MatrixRef<ComplexType>,
+        B: MatrixRef<ComplexType>,
+        C: MatrixRef<ComplexType>,
+        alpha: ComplexType,
+        beta: ComplexType,
+        blockSize?: number,
+    ): void => {
+        const m = A.rows;
+        const kA = (A.rows ? A.columns : undefined) ?? 0;
+        const kB = B.rows;
+        const n = (B.rows ? B.columns : undefined) ?? 0;
 
         // dimension checks
         if (kA !== kB) {
             throw new Error('BLAS.gemm_block: inner dimensions mismatch A.cols != B.rows');
         }
-        if (C.length !== m || C[0]?.length !== n) {
+        if (C.rows !== m || (C.rows ? C.columns : undefined) !== n) {
             throw new Error('BLAS.gemm_block: output dimension mismatch with C');
         }
 
@@ -836,14 +734,14 @@ abstract class BLAS {
                 // C := 0
                 for (let i = 0; i < m; i++) {
                     for (let j = 0; j < n; j++) {
-                        C[i][j] = Complex.zero();
+                        C.data[C.offset + i + j * C.leadingDimension] = Complex.zero();
                     }
                 }
             } else if (Complex.toBoolean(Complex.ne(beta, Complex.one()))) {
                 // C := beta * C
                 for (let i = 0; i < m; i++) {
                     for (let j = 0; j < n; j++) {
-                        C[i][j] = Complex.mul(beta, C[i][j]);
+                        C.data[C.offset + i + j * C.leadingDimension] = Complex.mul(beta, C.data[C.offset + i + j * C.leadingDimension]);
                     }
                 }
             }
@@ -863,9 +761,9 @@ abstract class BLAS {
                 for (let i = ii; i < iEnd; i++) {
                     for (let j = jj; j < jEnd; j++) {
                         if (Complex.realIsZero(Complex.abs(beta))) {
-                            C[i][j] = Complex.zero();
+                            C.data[C.offset + i + j * C.leadingDimension] = Complex.zero();
                         } else if (Complex.toBoolean(Complex.ne(beta, Complex.one()))) {
-                            C[i][j] = Complex.mul(beta, C[i][j]);
+                            C.data[C.offset + i + j * C.leadingDimension] = Complex.mul(beta, C.data[C.offset + i + j * C.leadingDimension]);
                         }
                     }
                 }
@@ -875,18 +773,18 @@ abstract class BLAS {
 
                     // Multiply sub-blocks
                     for (let i = ii; i < iEnd; i++) {
-                        const Ai = A[i];
-                        const Ci = C[i];
+                        const Ai = MatrixStorage.row(A, i);
+                        const Ci = MatrixStorage.row(C, i);
 
                         for (let k = kk; k < kEnd; k++) {
-                            const a_ik = Ai[k];
+                            const a_ik = Ai.data[Ai.offset + k * Ai.increment];
                             if (Complex.realIsZero(Complex.abs(a_ik))) continue;
 
                             for (let j = jj; j < jEnd; j++) {
                                 // Ci[j] += alpha * a_ik * B[k][j]
-                                const prod = Complex.mul(a_ik, B[k][j]);
+                                const prod = Complex.mul(a_ik, B.data[B.offset + k + j * B.leadingDimension]);
                                 const scaled = Complex.mul(alpha, prod);
-                                Ci[j] = Complex.add(Ci[j], scaled);
+                                Ci.data[Ci.offset + j * Ci.increment] = Complex.add(Ci.data[Ci.offset + j * Ci.increment], scaled);
                             }
                         }
                     }
@@ -896,48 +794,48 @@ abstract class BLAS {
     };
 
     /**
-     * Core BLAS TRSM (row-major).
+     * Core BLAS TRSM (column-major).
      *
      * Solves:
      *   side = 'left'  : op(A) * X = B
      *   side = 'right' : X * op(A) = B
      *
      * A must be square.
-     * B is overwritten and returned as X.
+     * A new set of positions is returned as X; initial payload references are shared with B.
      */
     public static readonly trsm = (
-        A: ComplexType[][],
-        B: ComplexType[][],
+        A: MatrixRef<ComplexType>,
+        B: MatrixRef<ComplexType>,
         opts?: {
             side?: 'left' | 'right';
             uplo?: 'upper' | 'lower';
             transA?: 'N' | 'T' | 'C';
             unitDiagonal?: boolean;
         },
-    ): ComplexType[][] => {
+    ): MatrixRef<ComplexType> => {
         const side = opts?.side ?? 'left';
         const uplo = opts?.uplo ?? 'upper';
         const transA = opts?.transA ?? 'N';
         const unitDiagonal = opts?.unitDiagonal ?? false;
 
-        const m = B.length;
-        const n = B[0]?.length ?? 0;
+        const m = B.rows;
+        const n = (B.rows ? B.columns : undefined) ?? 0;
 
-        if (A.length !== A[0]?.length) {
+        if (A.rows !== (A.rows ? A.columns : undefined)) {
             throw new Error('BLAS.trsm: A must be square.');
         }
-        if ((side === 'left' && A.length !== m) || (side === 'right' && A.length !== n)) {
+        if ((side === 'left' && A.rows !== m) || (side === 'right' && A.rows !== n)) {
             throw new Error('BLAS.trsm: nonconformant dimensions.');
         }
 
         // X := copy(B)
-        const X: ComplexType[][] = B.map((row) => row.map((v) => v));
+        const X: MatrixRef<ComplexType> = MatrixStorage.map(B, (_value, _rowIndex, _column) => ((v) => v)(_value));
 
         // op(A) accessor
         const getA = (i: number, j: number): ComplexType => {
-            if (transA === 'N') return A[i][j];
-            if (transA === 'T') return A[j][i];
-            return Complex.conj(A[j][i]);
+            if (transA === 'N') return A.data[A.offset + i + j * A.leadingDimension];
+            if (transA === 'T') return A.data[A.offset + j + i * A.leadingDimension];
+            return Complex.conj(A.data[A.offset + j + i * A.leadingDimension]);
         };
 
         if (side === 'left') {
@@ -946,27 +844,27 @@ abstract class BLAS {
             if (upper) {
                 for (let j = 0; j < n; j++) {
                     for (let i = m - 1; i >= 0; i--) {
-                        let sum = X[i][j];
+                        let sum = X.data[X.offset + i + j * X.leadingDimension];
                         for (let k = i + 1; k < m; k++) {
-                            sum = Complex.sub(sum, Complex.mul(getA(i, k), X[k][j]));
+                            sum = Complex.sub(sum, Complex.mul(getA(i, k), X.data[X.offset + k + j * X.leadingDimension]));
                         }
                         if (!unitDiagonal) {
                             sum = Complex.rdiv(sum, getA(i, i));
                         }
-                        X[i][j] = sum;
+                        X.data[X.offset + i + j * X.leadingDimension] = sum;
                     }
                 }
             } else {
                 for (let j = 0; j < n; j++) {
                     for (let i = 0; i < m; i++) {
-                        let sum = X[i][j];
+                        let sum = X.data[X.offset + i + j * X.leadingDimension];
                         for (let k = 0; k < i; k++) {
-                            sum = Complex.sub(sum, Complex.mul(getA(i, k), X[k][j]));
+                            sum = Complex.sub(sum, Complex.mul(getA(i, k), X.data[X.offset + k + j * X.leadingDimension]));
                         }
                         if (!unitDiagonal) {
                             sum = Complex.rdiv(sum, getA(i, i));
                         }
-                        X[i][j] = sum;
+                        X.data[X.offset + i + j * X.leadingDimension] = sum;
                     }
                 }
             }
@@ -976,27 +874,27 @@ abstract class BLAS {
             if (upper) {
                 for (let i = 0; i < m; i++) {
                     for (let j = 0; j < n; j++) {
-                        let sum = X[i][j];
+                        let sum = X.data[X.offset + i + j * X.leadingDimension];
                         for (let k = 0; k < j; k++) {
-                            sum = Complex.sub(sum, Complex.mul(X[i][k], getA(k, j)));
+                            sum = Complex.sub(sum, Complex.mul(X.data[X.offset + i + k * X.leadingDimension], getA(k, j)));
                         }
                         if (!unitDiagonal) {
                             sum = Complex.rdiv(sum, getA(j, j));
                         }
-                        X[i][j] = sum;
+                        X.data[X.offset + i + j * X.leadingDimension] = sum;
                     }
                 }
             } else {
                 for (let i = 0; i < m; i++) {
                     for (let j = n - 1; j >= 0; j--) {
-                        let sum = X[i][j];
+                        let sum = X.data[X.offset + i + j * X.leadingDimension];
                         for (let k = j + 1; k < n; k++) {
-                            sum = Complex.sub(sum, Complex.mul(X[i][k], getA(k, j)));
+                            sum = Complex.sub(sum, Complex.mul(X.data[X.offset + i + k * X.leadingDimension], getA(k, j)));
                         }
                         if (!unitDiagonal) {
                             sum = Complex.rdiv(sum, getA(j, j));
                         }
-                        X[i][j] = sum;
+                        X.data[X.offset + i + j * X.leadingDimension] = sum;
                     }
                 }
             }
@@ -1042,3 +940,10 @@ abstract class BLAS {
 export type { ElementType };
 export { BLAS };
 export default { BLAS };
+
+function copyNumericStorage(A: MatrixRef<ComplexType>): MatrixRef<ComplexType>;
+function copyNumericStorage(A: VectorRef<ComplexType>): VectorRef<ComplexType>;
+function copyNumericStorage(A: MatrixRef<ComplexType> | VectorRef<ComplexType>): MatrixRef<ComplexType> | VectorRef<ComplexType> {
+    if ('rows' in A) return MatrixStorage.map(A, (value) => Complex.copy(value));
+    return vectorRef(vectorMap(A, (value) => Complex.copy(value)));
+}

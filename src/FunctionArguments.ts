@@ -15,6 +15,7 @@ import { AST } from './AST';
 import { CharString } from './CharString';
 import { Complex, type ComplexType } from './Complex';
 import { MultiArray } from './MultiArray';
+import { ArrayLiteral } from './ArrayLiteral';
 import { FunctionValidation } from './FunctionValidation';
 import { RuntimeValue } from './RuntimeValue';
 import { runtimeExpressionValue } from './ExpressionValue';
@@ -367,6 +368,9 @@ class FunctionArguments {
         if (AST.isNodeList(node)) {
             return this.firstNameValueReferenceDisplay(node.list, nameValueParameters, allowedTarget, visited);
         }
+        if (AST.isNodeArrayLiteral(node)) {
+            return this.firstNameValueReferenceDisplay(ArrayLiteral.columnElements(node), nameValueParameters, allowedTarget, visited);
+        }
         if (MultiArray.isInstanceOf(node)) {
             return this.firstNameValueReferenceDisplay(MultiArray.linearize(node), nameValueParameters, allowedTarget, visited);
         }
@@ -534,6 +538,16 @@ class FunctionArguments {
             return undefined;
         }
         return [...new Set(elements)];
+    }
+
+    /** Preserve the literal-text fallback without treating syntax as runtime data. */
+    private static originalClassNameElements(value: StrictNodeExpr, name: string, throwEvalError: ThrowEvalError): string[] | undefined {
+        if (AST.isNodeArrayLiteral(value)) {
+            const elements = ArrayLiteral.columnElements(value);
+            if (!elements.length || !elements.every(CharString.isInstanceOf) || elements.some((item) => !item.str.length)) return undefined;
+            return [...new Set(elements.map((item) => item.str))];
+        }
+        return this.classNameElements(this.runtimeArgumentValue(value, name, throwEvalError));
     }
 
     /**
@@ -788,7 +802,7 @@ class FunctionArguments {
                 const acceptedClasses = this.classNameElements(bounds[0]);
                 const originalAcceptedClasses =
                     validator.bounds?.[0] && AST.isExpressionBoundaryValue(validator.bounds[0])
-                        ? this.classNameElements(this.runtimeArgumentValue(validator.bounds[0], `${displayName} class names`, callbacks.throwEvalError))
+                        ? this.originalClassNameElements(validator.bounds[0], `${displayName} class names`, callbacks.throwEvalError)
                         : undefined;
                 const classGroups = [acceptedClasses, originalAcceptedClasses].filter((group): group is string[] => Boolean(group));
                 if (classGroups.length === 0 || !classGroups.some((group) => group.some((className) => matchesClass(value, className)))) {
@@ -800,7 +814,7 @@ class FunctionArguments {
                 const acceptedTypes = this.classNameElements(bounds[0]);
                 const originalAcceptedTypes =
                     validator.bounds?.[0] && AST.isExpressionBoundaryValue(validator.bounds[0])
-                        ? this.classNameElements(this.runtimeArgumentValue(validator.bounds[0], `${displayName} underlying types`, callbacks.throwEvalError))
+                        ? this.originalClassNameElements(validator.bounds[0], `${displayName} underlying types`, callbacks.throwEvalError)
                         : undefined;
                 const typeGroups = [acceptedTypes, originalAcceptedTypes].filter((group): group is string[] => Boolean(group));
                 if (typeGroups.length === 0 || !typeGroups.some((group) => group.includes(FunctionValidation.underlyingType(value)))) {

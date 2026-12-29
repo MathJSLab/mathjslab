@@ -1,7 +1,7 @@
 type RuntimeElement = unknown;
 type ComplexLike = { re: unknown; im: unknown };
 type CharStringLike = { str: string };
-type ArrayLikeValue = { dimension: number[]; array: RuntimeElement[][]; isCell: boolean };
+type ArrayLikeValue = { dimension: number[]; array: RuntimeElement[]; isCell: boolean };
 type StructureLike = { field: Record<string, RuntimeElement> };
 type FunctionHandleLike = { type: 5; id?: string };
 type ClassDefinitionLike = { isHandleClass(): boolean };
@@ -124,15 +124,7 @@ abstract class RuntimeEquality {
 
     private static readonly arrayEquals = <T>(left: T[], right: T[]): boolean => left.length === right.length && left.every((value, index) => value === right[index]);
 
-    private static readonly linearize = (value: ArrayLikeValue): RuntimeElement[] => {
-        const result: RuntimeElement[] = [];
-        for (let page = 0; page < value.array.length; page += value.dimension[0]) {
-            for (let column = 0; column < value.dimension[1]; column++) {
-                result.push(...value.array.slice(page, page + value.dimension[0]).map((row) => row[column]));
-            }
-        }
-        return result;
-    };
+    private static readonly linearize = (value: ArrayLikeValue): RuntimeElement[] => value.array.slice();
 }
 
 export { RuntimeEquality };

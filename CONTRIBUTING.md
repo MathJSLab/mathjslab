@@ -35,6 +35,7 @@ Application.
     - [How to Contribute](#how-to-contribute)
     - [Community](#community)
     - [Code Conventions](#code-conventions)
+    - [Circular Dependencies](#circular-dependencies)
     - [Work fronts](#work-fronts)
     - [References](#references)
 
@@ -102,6 +103,31 @@ export default class ClassName {}
 - This is an
   [open source software](https://en.wikipedia.org/wiki/Open-source_software).
   Consider the people who will read your code, and make it look nice for them.
+
+## Circular Dependencies
+
+Run `npm run test:circ` from the repository root. `.madgerc` filters explicit
+TypeScript and TSX type-only import and re-export edges with
+`detectiveOptions.ts.skipTypeImports` and
+`detectiveOptions.tsx.skipTypeImports`. CLI discovery applies this policy to
+Madge commands in this project, not only to `test:circ`. Programmatic Madge
+calls must load and pass the equivalent options explicitly.
+
+This is a static dependency graph with type-only edges excluded, not an exact
+graph of emitted or loaded JavaScript. Value imports, mixed type/value
+declarations, side-effect imports, value re-exports and dynamic imports with
+quoted string specifiers remain checked. Template specifiers (including those
+without interpolation), computed dynamic imports and CommonJS `require` retain
+the detector's existing coverage limits. Legacy
+`import type X = require('...')` currently remains a dependency edge. Use
+type-only syntax for type-only dependencies; full TypeScript checking remains
+separate and includes types.
+
+The checked compiler configurations leave `verbatimModuleSyntax` false or
+unset. With that flag enabled, an all-named-type import or re-export can emit
+an empty declaration that still loads its module, although this filter excludes
+its edge. Review the policy and its tests before enabling the flag. Passing
+these checks does not prove the absence of every runtime cycle.
 
 ## Work fronts
 

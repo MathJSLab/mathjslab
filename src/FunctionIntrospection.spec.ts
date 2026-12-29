@@ -1,4 +1,5 @@
 /// <reference types="jest" />
+import { MultiArrayStorage } from './MultiArrayStorage';
 import path from 'node:path';
 import type { FunctionTable, NameEntry, NameTable, NodeFunctionDefinition, NodeInput } from './AST';
 import { AST } from './AST';
@@ -100,9 +101,9 @@ describe(`${unitName} unit test (.${testExtension} test file).`, () => {
 
             expect(result.isCell).toBe(true);
             expect(result.dimension).toEqual([2, 1]);
-            expect(FunctionHandle.isInstanceOf(result.array[0][0])).toBe(true);
-            expect((result.array[0][0] as FunctionHandle).id).toBe('a');
-            expect((result.array[1][0] as FunctionHandle).id).toBe('b');
+            expect(FunctionHandle.isInstanceOf(result.array[MultiArrayStorage.rowColumnIndex(result.dimension, 0, 0)])).toBe(true);
+            expect((result.array[MultiArrayStorage.rowColumnIndex(result.dimension, 0, 0)] as FunctionHandle).id).toBe('a');
+            expect((result.array[MultiArrayStorage.rowColumnIndex(result.dimension, 1, 0)] as FunctionHandle).id).toBe('b');
         });
 
         it('Should list function-file local handles from a parent definition scope.', () => {
@@ -117,9 +118,9 @@ describe(`${unitName} unit test (.${testExtension} test file).`, () => {
             const result = FunctionIntrospection.localFunctionHandles(functionFrame, new TestScope());
 
             expect(result.dimension).toEqual([2, 1]);
-            expect((result.array[0][0] as FunctionHandle).id).toBe('helper');
-            expect((result.array[1][0] as FunctionHandle).id).toBe('other');
-            expect((result.array[0][0] as FunctionHandle).closure).toBe(fileScope);
+            expect((result.array[MultiArrayStorage.rowColumnIndex(result.dimension, 0, 0)] as FunctionHandle).id).toBe('helper');
+            expect((result.array[MultiArrayStorage.rowColumnIndex(result.dimension, 1, 0)] as FunctionHandle).id).toBe('other');
+            expect((result.array[MultiArrayStorage.rowColumnIndex(result.dimension, 0, 0)] as FunctionHandle).closure).toBe(fileScope);
         });
 
         it('Should build dbstack structure results for callable frames.', () => {
@@ -134,7 +135,7 @@ describe(`${unitName} unit test (.${testExtension} test file).`, () => {
             const result = FunctionIntrospection.dbstackResult([Complex.create(1), new CharString('-completenames')], [globalFrame, outerFrame, innerFrame], (message) => {
                 throw new Error(message);
             });
-            const first = result.array[0][0] as Structure;
+            const first = result.array[MultiArrayStorage.rowColumnIndex(result.dimension, 0, 0)] as Structure;
 
             expect(result.dimension).toEqual([1, 1]);
             expect((first.field.file as CharString).str).toBe('+pkg/outer.m');

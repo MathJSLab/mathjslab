@@ -2,6 +2,7 @@ import { type BuiltInFunctionParameter, type BuiltInFunctionSignature, type Func
 import { CharString } from './CharString';
 import { Complex, type ComplexType } from './Complex';
 import { MultiArray, type ElementType } from './MultiArray';
+import { MultiArrayStorage } from './MultiArrayStorage';
 
 /** Vector-sample linear interpolation using the active numeric backend throughout. */
 export class Interpolation {
@@ -82,7 +83,7 @@ export class Interpolation {
             return Complex.add(Complex.mul(Complex.sub(Complex.one(), t), v[lo]), Complex.mul(t, v[hi]));
         };
         const result = new MultiArray(q.dimension);
-        result.array = q.array.map((row) => row.map((point) => evaluate(point as ComplexType)));
+        result.array = MultiArrayStorage.mapRowOrder(q, (_value, _column, _row, _rowIndex) => ((point) => evaluate(point as ComplexType))(_value));
         MultiArray.setType(result);
         return MultiArray.MultiArrayToScalar(result);
     };

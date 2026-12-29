@@ -1,4 +1,5 @@
 /// <reference types="jest" />
+import { MultiArrayStorage } from './MultiArrayStorage';
 import path from 'node:path';
 import { AST, type BuiltInFunctionSignature, type NodeExpr, type NodeInput } from './AST';
 import { CircularReferenceError, EvalError, Interpreter, InterpreterError, ReferenceError, SyntaxError, UndefinedReferenceError } from './Interpreter';
@@ -183,7 +184,7 @@ describe(`${unitName} unit test (.${testExtension} test file).`, () => {
             const target = AST.nodeIdentifier('k');
             const wideTarget = new MultiArray([1, 2], [[Complex.one(), Complex.one()]]);
             const row = new MultiArray([1, 1]);
-            row.array[0][0] = AST.nodeReturn() as unknown as (typeof row.array)[0][0];
+            row.array[MultiArrayStorage.rowColumnIndex(row.dimension, 0, 0)] = AST.nodeReturn() as unknown as (typeof row.array)[0];
             const structure = new Structure({});
             structure.field.bad = AST.nodeReturn() as unknown as (typeof structure.field)[string];
 
@@ -196,7 +197,7 @@ describe(`${unitName} unit test (.${testExtension} test file).`, () => {
             const localInterpreter = Interpreter.Create() as unknown as InterpreterReturnListHarness;
             const target = new MultiArray([1, 1], [[Complex.one()]]);
             const values = new MultiArray([1, 1]);
-            values.array[0][0] = AST.nodeReturn() as unknown as (typeof values.array)[0][0];
+            values.array[MultiArrayStorage.rowColumnIndex(values.dimension, 0, 0)] = AST.nodeReturn() as unknown as (typeof values.array)[0];
 
             expect(() => localInterpreter.forLoopAssignmentValue(target, values)).toThrow("Expression value 'for1' is not an expression.");
         });
@@ -204,7 +205,7 @@ describe(`${unitName} unit test (.${testExtension} test file).`, () => {
         it('Should validate values before linearizing expression sequences.', () => {
             const localInterpreter = Interpreter.Create() as unknown as InterpreterReturnListHarness;
             const values = new MultiArray([1, 2], [[Complex.one(), Complex.one()]]);
-            values.array[0][1] = AST.nodeReturn() as unknown as (typeof values.array)[0][0];
+            values.array[MultiArrayStorage.rowColumnIndex(values.dimension, 0, 1)] = AST.nodeReturn() as unknown as (typeof values.array)[0];
 
             expect(localInterpreter.linearExpressionValues(Complex.one(), 'value')).toHaveLength(1);
             expect(() => localInterpreter.linearExpressionValues(AST.nodeReturn(), 'value')).toThrow("Expression value 'value' is not an expression.");
@@ -276,7 +277,7 @@ describe(`${unitName} unit test (.${testExtension} test file).`, () => {
         it('Should reject non-expression values in object-array assignment values.', () => {
             const localInterpreter = Interpreter.Create() as unknown as InterpreterClassMethodHarness;
             const invalidArray = new MultiArray([1, 1]);
-            invalidArray.array[0][0] = undefined as unknown as (typeof invalidArray.array)[0][0];
+            invalidArray.array[MultiArrayStorage.rowColumnIndex(invalidArray.dimension, 0, 0)] = undefined as unknown as (typeof invalidArray.array)[0];
 
             expect(() => localInterpreter.assignmentValues(AST.nodeReturn(), 'assignment')).toThrow("Expression value 'assignment' is not an expression.");
             expect(() => localInterpreter.assignmentValues(invalidArray, 'assignment')).toThrow("Expression value 'assignment1' is not an expression.");
@@ -286,7 +287,7 @@ describe(`${unitName} unit test (.${testExtension} test file).`, () => {
         it('Should reject non-expression values while cloning assignment targets.', () => {
             const localInterpreter = Interpreter.Create() as unknown as InterpreterClassMethodHarness;
             const invalidTarget = new MultiArray([1, 1]);
-            invalidTarget.array[0][0] = AST.nodeReturn() as unknown as (typeof invalidTarget.array)[0][0];
+            invalidTarget.array[MultiArrayStorage.rowColumnIndex(invalidTarget.dimension, 0, 0)] = AST.nodeReturn() as unknown as (typeof invalidTarget.array)[0];
 
             expect(() => localInterpreter.cloneAssignmentTarget(AST.nodeReturn())).toThrow("Expression value 'assignment target' is not an expression.");
             expect(() => localInterpreter.cloneAssignmentTarget(invalidTarget)).toThrow("Expression value 'assignment target' is not an expression.");
@@ -295,7 +296,7 @@ describe(`${unitName} unit test (.${testExtension} test file).`, () => {
         it('Should reject non-expression values in native subscript descriptors.', () => {
             const localInterpreter = Interpreter.Create() as unknown as InterpreterClassMethodHarness;
             const subs = new MultiArray([1, 1], undefined, true);
-            subs.array[0][0] = undefined as unknown as (typeof subs.array)[0][0];
+            subs.array[MultiArrayStorage.rowColumnIndex(subs.dimension, 0, 0)] = undefined as unknown as (typeof subs.array)[0];
 
             expect(() => localInterpreter.descriptorSubscripts(subs)).toThrow("Expression value 'subscript1' is not an expression.");
         });
@@ -305,7 +306,7 @@ describe(`${unitName} unit test (.${testExtension} test file).`, () => {
             const structure = new Structure({});
             structure.field.bad = AST.nodeReturn() as unknown as (typeof structure.field)[string];
             const matrix = new MultiArray([1, 1]);
-            matrix.array[0][0] = AST.nodeReturn() as unknown as (typeof matrix.array)[0][0];
+            matrix.array[MultiArrayStorage.rowColumnIndex(matrix.dimension, 0, 0)] = AST.nodeReturn() as unknown as (typeof matrix.array)[0];
 
             expect(() => localInterpreter.nativeSubscriptScalar(structure, { type: '.', subs: [CharString.create('bad')] })).toThrow("Expression value 'field bad' is not an expression.");
             expect(() => localInterpreter.nativeSubscriptScalar(matrix, { type: '()', subs: [Complex.one()] })).toThrow("Expression value 'indexed value' is not an expression.");
@@ -494,9 +495,9 @@ describe(`${unitName} unit test (.${testExtension} test file).`, () => {
         it('Should reject non-expression values while normalizing switch candidates.', () => {
             const localInterpreter = Interpreter.Create() as unknown as InterpreterClassMethodHarness;
             const scalar = new MultiArray([1, 1]);
-            scalar.array[0][0] = AST.nodeReturn() as unknown as (typeof scalar.array)[0][0];
+            scalar.array[MultiArrayStorage.rowColumnIndex(scalar.dimension, 0, 0)] = AST.nodeReturn() as unknown as (typeof scalar.array)[0];
             const alternatives = new MultiArray([1, 1], undefined, true);
-            alternatives.array[0][0] = AST.nodeReturn() as unknown as (typeof alternatives.array)[0][0];
+            alternatives.array[MultiArrayStorage.rowColumnIndex(alternatives.dimension, 0, 0)] = AST.nodeReturn() as unknown as (typeof alternatives.array)[0];
 
             expect(() => localInterpreter.switchComparableValue(scalar)).toThrow("Expression value 'switch value' is not an expression.");
             expect(() => localInterpreter.switchCaseMatches(Complex.one(), alternatives)).toThrow("Expression value 'switch case1' is not an expression.");
@@ -6811,14 +6812,18 @@ describe(`${unitName} unit test (.${testExtension} test file).`, () => {
             expect(MultiArray.isEmpty(simpleUserInfo.field.workspace)).toBe(true);
 
             const anonymousInfo = firstResult('functions(@(x) x + a)') as Structure;
-            const anonymousWorkspace = (anonymousInfo.field.workspace as MultiArray).array[0][0] as Structure;
+            const anonymousWorkspace = (anonymousInfo.field.workspace as MultiArray).array[
+                MultiArrayStorage.rowColumnIndex((anonymousInfo.field.workspace as MultiArray).dimension, 0, 0)
+            ] as Structure;
             expect((anonymousInfo.field.type as CharString).str).toBe('anonymous');
             expect((anonymousInfo.field.file as CharString).str).toBe('');
             expect(Complex.realToNumber(anonymousWorkspace.field.a as ComplexType)).toBe(10);
 
             localInterpreter.Execute('h = makenestedmeta(10);');
             const nestedInfo = firstResult('functions(h)') as Structure;
-            const nestedWorkspace = (nestedInfo.field.workspace as MultiArray).array[0][0] as Structure;
+            const nestedWorkspace = (nestedInfo.field.workspace as MultiArray).array[
+                MultiArrayStorage.rowColumnIndex((nestedInfo.field.workspace as MultiArray).dimension, 0, 0)
+            ] as Structure;
             expect((nestedInfo.field.type as CharString).str).toBe('nested');
             expect(Complex.realToNumber(nestedWorkspace.field.a as ComplexType)).toBe(10);
         });
@@ -6833,7 +6838,7 @@ describe(`${unitName} unit test (.${testExtension} test file).`, () => {
             handle.closure = closure;
 
             const workspace = harness.functionHandleWorkspaceInfo(handle);
-            const fields = workspace.array[0][0] as Structure;
+            const fields = workspace.array[MultiArrayStorage.rowColumnIndex(workspace.dimension, 0, 0)] as Structure;
 
             expect(Complex.realToNumber(fields.field.own as ComplexType)).toBe(7);
             expect(Structure.hasField(fields, 'inherited')).toBe(false);

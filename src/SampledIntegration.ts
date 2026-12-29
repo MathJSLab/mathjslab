@@ -1,6 +1,7 @@
 import { type BuiltInFunctionParameter, type BuiltInFunctionSignature, type FunctionSignatureEntry } from './AST';
 import { Complex, type ComplexType } from './Complex';
 import { MultiArray, type ElementType } from './MultiArray';
+import { MultiArrayStorage } from './MultiArrayStorage';
 
 /** Ordered trapezoidal integration over native numeric slices. */
 export class SampledIntegration {
@@ -69,17 +70,20 @@ export class SampledIntegration {
                 const [ci, cj] = MultiArray.subscriptToMultiArrayRowColumn(y.dimension, subscript);
                 const width = coordinates ? Complex.sub(coordinates[k], coordinates[k - 1]) : spacing;
                 // Divide endpoints before addition: avoid avoidable overflow for finite samples.
-                const midpoint = Complex.add(Complex.rdiv(y.array[pi][pj] as ComplexType, Complex.two()), Complex.rdiv(y.array[ci][cj] as ComplexType, Complex.two()));
+                const midpoint = Complex.add(
+                    Complex.rdiv(y.array[MultiArrayStorage.rowColumnIndex(y.dimension, pi, pj)] as ComplexType, Complex.two()),
+                    Complex.rdiv(y.array[MultiArrayStorage.rowColumnIndex(y.dimension, ci, cj)] as ComplexType, Complex.two()),
+                );
                 total = Complex.add(total, Complex.mul(width, midpoint));
                 if (cumulative) {
                     const [oi, oj] = MultiArray.subscriptToMultiArrayRowColumn(shape, subscript);
-                    output.array[oi][oj] = total;
+                    output.array[MultiArrayStorage.rowColumnIndex(output.dimension, oi, oj)] = total;
                 }
             }
             if (!cumulative) {
                 subscript[axis] = 1;
                 const [oi, oj] = MultiArray.subscriptToMultiArrayRowColumn(shape, subscript);
-                output.array[oi][oj] = total;
+                output.array[MultiArrayStorage.rowColumnIndex(output.dimension, oi, oj)] = total;
             }
         }
         MultiArray.setType(output);

@@ -4,6 +4,7 @@ import { RealTypeDescriptor, Complex, ComplexType } from './Complex';
 import { ElementType, MultiArray } from './MultiArray';
 import { AST, type FunctionSignatureEntry, type BuiltInFunctionSignature } from './AST';
 import { BLAS } from './BLAS';
+import { MultiArrayStorage } from './MultiArrayStorage';
 
 type ConfigurationEntry = {
     set: (config: ElementType) => void;
@@ -186,10 +187,10 @@ abstract class Configuration {
         } else if (args.length === 1 && MultiArray.isInstanceOf(args[0])) {
             /* Array of configuration key and value. */
             if (args[0].dimension[1] === 2) {
-                args[0].array.forEach((config) => {
-                    setConfig(config[0], config[1]);
+                MultiArrayStorage.forEachRow(args[0], (config) => {
+                    setConfig(config.data[config.offset + 0 * config.increment], config.data[config.offset + 1 * config.increment]);
                 });
-                return new CharString(`${args[0].array.length} configuration values set.`);
+                return new CharString(`${MultiArrayStorage.rowCount(args[0])} configuration values set.`);
             } else {
                 AST.throwInvalidCallError('configure');
             }
@@ -233,7 +234,7 @@ abstract class Configuration {
         const loadResult = (list: string[]): void => {
             list.forEach((config, i) => {
                 const conf = Configuration.configuration[config].get();
-                result.array[i] = [new CharString(config), conf];
+                MultiArrayStorage.writeRow(result, i, [new CharString(config), conf]);
             });
         };
         if (args.length === 0) {

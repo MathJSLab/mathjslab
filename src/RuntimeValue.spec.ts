@@ -1,4 +1,5 @@
 /// <reference types="jest" />
+import { MultiArrayStorage } from './MultiArrayStorage';
 import path from 'node:path';
 import { CharString } from './CharString';
 import { Complex } from './Complex';
@@ -24,8 +25,8 @@ describe(`${unitName} unit test (.${testExtension} test file).`, () => {
             expect(RuntimeValue.copy(scalar)).not.toBe(scalar);
             expect(RuntimeValue.copy(text)).not.toBe(text);
             expect(copiedArray).not.toBe(array);
-            expect((copiedArray as MultiArray).array[0][0]).not.toBe(scalar);
-            expect((copiedArray as MultiArray).array[0][1]).not.toBe(text);
+            expect((copiedArray as MultiArray).array[MultiArrayStorage.rowColumnIndex((copiedArray as MultiArray).dimension, 0, 0)]).not.toBe(scalar);
+            expect((copiedArray as MultiArray).array[MultiArrayStorage.rowColumnIndex((copiedArray as MultiArray).dimension, 0, 1)]).not.toBe(text);
         });
 
         it('Should preserve values without a runtime copy protocol.', () => {

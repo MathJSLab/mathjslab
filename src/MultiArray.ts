@@ -1,8 +1,10 @@
+import { type VectorRef, vectorValues } from './ArrayReference';
 import type { TUnaryOperationLeftName, TBinaryOperationName } from './ComplexInterface';
 import { Complex, ComplexType } from './Complex';
 import { CharString } from './CharString';
 import type { RuntimeDisplay, RuntimeEvaluationContext } from './RuntimeDisplay';
 import { RuntimeValue } from './RuntimeValue';
+import { MultiArrayStorage } from './MultiArrayStorage';
 
 /**
  * Object-like runtime values that may be stored directly inside a `MultiArray`.
@@ -126,10 +128,9 @@ const throwInvalidCallError = (name: string): never => {
  * MATLAB/Octave-like multidimensional array container.
  *
  * `dimension` stores MATLAB-style shape metadata: `[rows, columns, pages, ...]`.
- * The backing `array` is a two-dimensional row-major page-flattened structure:
- * rows for all pages are stacked into the first dimension, while columns remain
- * the second dimension. Indexing helpers translate MATLAB column-major logical
- * indexing semantics into this internal representation.
+ * The backing `array` is one generic JavaScript Array in column-major order.
+ * The first dimension varies fastest; subsequent pages follow consecutively.
+ * Presentation row/column coordinates are translated without retaining rows.
  *
  * `isCell` distinguishes ordinary arrays from cell arrays. Cell arrays preserve
  * element identity and may contain nested arrays; ordinary arrays usually
@@ -149,9 +150,9 @@ class MultiArray<ELEMENT = Elements> {
     }
 
     /**
-     * Row-major page-flattened storage.
+     * Canonical linear column-major storage.
      */
-    public array: ElementType<ELEMENT>[][];
+    public array: ElementType<ELEMENT>[];
 
     /**
      * Runtime type tag inferred from contained values.
@@ -259,43 +260,69 @@ class MultiArray<ELEMENT = Elements> {
      * are reused. Function fills receive MATLAB-style subscripts.
      *
      * @param shape Dimensions ([rows, columns, pages, blocks, ...]).
-     * @param fill Fill value, fill callback, or row-major storage.
+     * @param fill Fill value, fill callback, or row-oriented input (copied on construction).
      * @param iscell Whether to create a cell array.
+     * @throws RangeError For overwide row input with a positive first dimension.
      */
     public constructor(shape?: number[], fill?: ElementType | ((...dims: number[]) => ElementType) | ElementType[][], iscell?: boolean) {
-        if (shape) {
-            this.dimension = shape.slice();
-            MultiArray.appendSingletonTail(this.dimension, 2);
-            MultiArray.removeSingletonTail(this.dimension);
-            if (fill) {
-                if (typeof fill === 'function') {
-                    this.array = Array.from({ length: shape[0] * shape.slice(2).reduce((p, c) => p * c, 1) }, (_, i) =>
-                        Array.from({ length: shape[1] }, (_, j) => fill(...MultiArray.rowColumnToSubscript(shape, i, j))),
-                    ) as ElementType<ELEMENT>[][];
-                } else if (Array.isArray(fill) && Array.isArray(fill[0])) {
-                    this.array = fill.map((row: ElementType[]) => row.map((elem: ElementType) => RuntimeValue.copy(elem) as ElementType<ELEMENT>));
-                } else {
-                    this.array = new Array(this.dimensionR.reduce((p, c) => p * c, 1));
-                    for (let i = 0; i < this.array.length; i++) {
-                        this.array[i] = new Array(this.dimension[1]);
-                        for (let j = 0; j < this.dimension[1]; j++) {
-                            this.array[i][j] = RuntimeValue.copy(fill) as ElementType<ELEMENT>;
-                        }
-                    }
-                    this.type = (fill as ElementType)!.type;
-                }
-            } else {
-                this.array = Array.from({ length: shape[0] * shape.slice(2).reduce((p, c) => p * c, 1) }, (_) =>
-                    Array.from({ length: shape[1] }, (_) => Complex.zero()),
-                ) as ElementType<ELEMENT>[][];
-                this.type = -1;
-            }
-        } else {
-            this.dimension = [0, 0];
-            this.array = [];
-            this.type = -1;
-        }
+        this.dimension = shape ? shape.slice() : [0, 0];
+        MultiArray.appendSingletonTail(this.dimension, 2);
+        MultiArray.removeSingletonTail(this.dimension);
+        this.array = [];
         this.isCell = iscell ?? false;
+        if (!shape) {
+            this.type = -1;
+            return;
+        }
+        if (fill && Array.isArray(fill) && Array.isArray(fill[0])) {
+            this.array = new Array<ElementType<ELEMENT>>(fill.length * this.dimension[1]);
+            fill.forEach((row, r) => {
+                // Preserve the existing outer-length observation without allocating legacy page widths.
+                void fill.length;
+                const columns = row.length;
+                MultiArrayStorage.validateRowWidth(this, columns, r);
+                // Capture LengthOfArrayLike once, without dispatching a row override.
+                // Unary + preserves ToNumber errors; arithmetic avoids mutable Math helpers.
+                const numericLength = +row.length;
+                const length = numericLength !== numericLength || numericLength <= 0 ? 0 : numericLength >= 9007199254740991 ? 9007199254740991 : numericLength - (numericLength % 1);
+                for (let c = 0; c < length; c++) {
+                    if (c in row) {
+                        // Preserve HasProperty/Get before validation and the copy protocol.
+                        const element = row[c];
+                        MultiArrayStorage.validateRowWidth(this, c + 1, r);
+                        const target = MultiArrayStorage.row(this, r);
+                        target.data[target.offset + c * target.increment] = RuntimeValue.copy(element) as ElementType<ELEMENT>;
+                    } else {
+                        // Holes count toward width without being read or materialized.
+                        MultiArrayStorage.validateRowWidth(this, c + 1, r);
+                    }
+                }
+            });
+            MultiArrayStorage.recordRowLengths(
+                this,
+                fill.map((row, index) => {
+                    const columns = row.length;
+                    MultiArrayStorage.validateRowWidth(this, columns, index);
+                    return columns;
+                }),
+            );
+        } else {
+            const rows = typeof fill === 'function' || !fill ? shape[0] * shape.slice(2).reduce((p, c) => p * c, 1) || 0 : this.dimensionR.reduce((p, c) => p * c, 1);
+            // Retain the former outer-allocation limit even when a zero axis
+            // makes the canonical element count zero.
+            if (rows > 0xffffffff) throw new RangeError('Invalid array length');
+            const columns = typeof fill === 'function' || !fill ? (shape[1] ?? 0) : this.dimension[1];
+            this.array = new Array<ElementType<ELEMENT>>(rows * this.dimension[1]);
+            for (let r = 0; r < rows; r++)
+                for (let c = 0; c < columns; c++) {
+                    this.array[MultiArrayStorage.rowColumnIndex(this.dimension, r, c)] = (
+                        typeof fill === 'function' ? fill(...MultiArray.rowColumnToSubscript(shape, r, c)) : fill ? RuntimeValue.copy(fill) : Complex.zero()
+                    ) as ElementType<ELEMENT>;
+                }
+            if (columns !== this.dimension[1]) MultiArrayStorage.recordRowLengths(this, new Array(rows).fill(columns));
+            if (fill && typeof fill !== 'function') this.type = (fill as ElementType)!.type;
+            else if (!fill) this.type = -1;
+        }
     }
 
     /**
@@ -320,7 +347,7 @@ class MultiArray<ELEMENT = Elements> {
      */
     public static readonly toRowVector = (vector: ElementType[]): MultiArray => {
         const result = new MultiArray([1, vector.length]);
-        result.array[0] = vector.slice();
+        result.array = vector.slice();
         return result;
     };
 
@@ -328,9 +355,13 @@ class MultiArray<ELEMENT = Elements> {
      * Return the first row of a row-vector array.
      *
      * @param vector Row-vector `MultiArray`.
-     * @returns Backing first row.
+     * @returns First-row values, borrowing regular row-vector storage or materializing the presentation row.
      */
-    public static readonly fromRowVector = (vector: MultiArray): ElementType[] => vector.array[0];
+    public static readonly fromRowVector = (vector: MultiArray): ElementType[] => {
+        // Preserve the unguarded legacy selector's runtime result when no row exists.
+        if (MultiArrayStorage.rowCount(vector) === 0) return undefined as unknown as ElementType[];
+        return vector.dimension[0] === 1 && vector.array.length === vector.dimension[1] ? vector.array : MultiArrayStorage.mapVector(MultiArrayStorage.row(vector, 0), (value) => value);
+    };
 
     /**
      * Check if object is a MultiArray and it is a row vector.
@@ -347,7 +378,7 @@ class MultiArray<ELEMENT = Elements> {
      */
     public static readonly toColumnVector = (vector: ElementType[]): MultiArray => {
         const result = new MultiArray([vector.length, 1]);
-        result.array.map((_, i, array) => (array[i][0] = vector[i]));
+        result.array = vector.slice();
         return result;
     };
 
@@ -357,7 +388,7 @@ class MultiArray<ELEMENT = Elements> {
      * @param vector Column-vector `MultiArray`.
      * @returns Backing first column.
      */
-    public static readonly fromColumnVector = (vector: MultiArray): ElementType[] => vector.array.map((row) => row[0]);
+    public static readonly fromColumnVector = (vector: MultiArray): ElementType[] => MultiArrayStorage.mapRows(vector, (row) => row.data[row.offset]);
 
     /**
      * Check if a MultiArray is a row vector or a column vector.
@@ -381,7 +412,7 @@ class MultiArray<ELEMENT = Elements> {
      */
     public static readonly toDiagonalMatrix = (vector: ElementType[]): MultiArray => {
         const result = new MultiArray([vector.length, vector.length]);
-        result.array.map((_, i, array) => (array[i][i] = vector[i]));
+        for (let i = 0; i < vector.length; i++) result.array[i + i * vector.length] = vector[i];
         return result;
     };
 
@@ -432,7 +463,7 @@ class MultiArray<ELEMENT = Elements> {
         let result = false;
         for (let i = 0; i < M.dimensionR.reduce((a, b) => a * b, 1); i++) {
             for (let j = 0; j < M.dimension[1]; j++) {
-                if (Complex.isComplexValue(MultiArray.numericElement(M.array[i][j], 'isComplexMultiArray'))) {
+                if (Complex.isComplexValue(MultiArray.numericElement(M.array[MultiArrayStorage.rowColumnIndex(M.dimension, i, j)], 'isComplexMultiArray'))) {
                     result = true;
                     break;
                 }
@@ -450,7 +481,7 @@ class MultiArray<ELEMENT = Elements> {
             M.type = MultiArray.STRUCTURE;
             return;
         }
-        M.type = Math.max(...M.array.map((row) => Math.max(...row.map((value) => value!.type))));
+        M.type = Math.max(...MultiArrayStorage.mapRows(M, (row) => Math.max(...MultiArrayStorage.mapVector(row, (value) => value!.type))));
     };
 
     /**
@@ -494,51 +525,45 @@ class MultiArray<ELEMENT = Elements> {
         subscript.reduce((p, c, i) => p + (c - 1) * dimension.slice(0, i).reduce((p, c) => p * c, 1), 0);
 
     /**
-     * Converts linear index to MultiArray.array subscript.
+     * Converts a linear index to presentation row/column coordinates.
      * @param row Row dimension.
      * @param column Column dimension.
      * @param index Zero-based linear index.
-     * @returns MultiArray.array subscript ([row, column]).
+     * @returns Presentation coordinates ([row, column]), with rows grouped by page.
      */
-    public static readonly linearIndexToMultiArrayRowColumn = (row: number, column: number, index: number): [number, number] => {
-        const pageLength = row * column;
-        const indexPage = index % pageLength;
-        return [Math.floor(index / pageLength) * row + (indexPage % row), Math.floor(indexPage / row)];
-    };
+    public static readonly linearIndexToMultiArrayRowColumn = (row: number, column: number, index: number): [number, number] => MultiArrayStorage.linearIndexToRowColumn(row, column, index);
 
     /**
-     * Converts MultiArray subscript to MultiArray.array subscript.
+     * Converts array subscripts to presentation row/column coordinates.
      * @param dimension MultiArray dimension.
      * @param subscript Subscript.
-     * @returns MultiArray.array subscript ([row, column]).
+     * @returns Presentation coordinates ([row, column]), with rows grouped by page.
      */
     public static readonly subscriptToMultiArrayRowColumn = (dimension: number[], subscript: number[]): [number, number] => {
         const index = subscript.reduce((p, c, i) => p + (c - 1) * dimension.slice(0, i).reduce((p, c) => p * c, 1), 0);
-        const pageLength = dimension[0] * dimension[1];
-        const indexPage = index % pageLength;
-        return [Math.floor(index / pageLength) * dimension[0] + (indexPage % dimension[0]), Math.floor(indexPage / dimension[0])];
+        return MultiArrayStorage.linearIndexToRowColumn(dimension[0], dimension[1], index);
     };
 
     /**
-     * Converts MultiArray raw row and column to MultiArray linear index.
+     * Converts presentation row/column coordinates to a column-major linear index.
      * @param dimension MultiArray dimension (can be only the two first dimensions)
-     * @param i Raw row
-     * @param j Raw column
+     * @param i Zero-based presentation row, including preceding pages.
+     * @param j Zero-based column within the page.
      * @returns Linear index
      */
     public static readonly rowColumnToLinearIndex = (dimension: number[], i: number, j: number): number =>
         Math.floor(i / dimension[0]) * dimension[0] * dimension[1] + j * dimension[0] + (i % dimension[0]);
 
     /**
-     * Convert a physical storage row/column pair to MATLAB-style subscripts.
+     * Convert presentation row/column coordinates to MATLAB-style subscripts.
      *
      * @param dimension Logical array dimensions.
-     * @param i Physical row in the page-flattened backing storage.
-     * @param j Physical column in the backing storage.
+     * @param i Zero-based presentation row, including preceding pages.
+     * @param j Zero-based column within the page.
      * @returns One-based logical subscript list.
      */
     public static readonly rowColumnToSubscript = (dimension: number[], i: number, j: number): number[] => {
-        const index = Math.floor(i / dimension[0]) * dimension[0] * dimension[1] + j * dimension[0] + (i % dimension[0]);
+        const index = MultiArray.rowColumnToLinearIndex(dimension, i, j);
         return dimension.map((dim, i) => (Math.floor(index / dimension.slice(0, i).reduce((p, c) => p * c, 1)) % dim) + 1);
     };
 
@@ -574,7 +599,7 @@ class MultiArray<ELEMENT = Elements> {
      */
     public static readonly pageSlice = (M: MultiArray, pageIndex: number): ComplexType[][] => {
         const dim = M.dimension;
-        if (dim.length <= 2) return M.array.map((row) => row.map((value) => MultiArray.numericElement(value, 'pageSlice')));
+        if (dim.length <= 2) return MultiArrayStorage.mapRows(M, (row) => MultiArrayStorage.mapVector(row, (value) => MultiArray.numericElement(value, 'pageSlice')));
 
         const [rows, cols] = dim.slice(-2);
         const totalPages = dim.slice(0, -2).reduce((a, b) => a * b, 1);
@@ -608,11 +633,7 @@ class MultiArray<ELEMENT = Elements> {
         const [rows, cols, ...tail] = M.dimension;
         const totalPages = tail.reduce((a, b) => a * b, 1) || 1;
         if (pageIndex >= totalPages) throw new RangeError(`setPage: invalid page index ${pageIndex}/${totalPages}`);
-
-        const startRow = pageIndex * rows;
-        for (let i = 0; i < rows; i++) {
-            M.array[startRow + i].splice(0, cols, ...pageData[i]);
-        }
+        for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) M.array[pageIndex * rows * cols + c * rows + r] = pageData[r][c];
     };
 
     /**
@@ -626,13 +647,14 @@ class MultiArray<ELEMENT = Elements> {
         const total = dims.reduce((p, c) => p * c, 1);
         const out: ComplexType[] = new Array(total);
         for (let lin = 0; lin < total; lin++) {
-            /* map linear index -> physical row/col in arr.array */
+            /* Presentation coordinates are retained only for the historical diagnostic. */
             const [row, col] = MultiArray.linearIndexToMultiArrayRowColumn(dims[0], dims[1], lin);
-            /* defensive: if arr.array[row] or arr.array[row][col] missing, throw informative error */
-            if (!arr.array[row] || typeof arr.array[row][col] === 'undefined') {
+            const element = MultiArrayStorage.getLinear(arr, lin);
+            /* Report undefined linear slots using the existing presentation-coordinate message. */
+            if (typeof element === 'undefined') {
                 throw new Error(`toFlatArray: missing element at linear ${lin} -> array[${row}][${col}] is undefined.`);
             }
-            out[lin] = MultiArray.numericElement(arr.array[row][col], 'toFlatArray');
+            out[lin] = MultiArray.numericElement(element, 'toFlatArray');
         }
         return out;
     };
@@ -644,23 +666,18 @@ class MultiArray<ELEMENT = Elements> {
      * @param flat Linear values to place into `arr`.
      */
     public static readonly fromFlatArray = (arr: MultiArray, flat: ComplexType[]): void => {
-        const dims = arr.dimension;
-        const total = dims.reduce((p, c) => p * c, 1);
-        if (flat.length !== total) {
-            throw new Error(`fromFlatArray: length mismatch (flat ${flat.length} vs expected ${total}).`);
-        }
-        /* ensure arr.array is allocated with the right number of physical rows */
-        const rows = dims[0];
-        const tailProd = dims.slice(2).reduce((p, c) => p * c, 1);
-        const physicalRows = rows * Math.max(1, tailProd);
-        if (!Array.isArray(arr.array) || arr.array.length !== physicalRows) {
-            arr.array = new Array(physicalRows);
-            for (let r = 0; r < physicalRows; r++) arr.array[r] = new Array(dims[1]).fill(undefined);
-        }
-        for (let lin = 0; lin < total; lin++) {
-            const [row, col] = MultiArray.linearIndexToMultiArrayRowColumn(dims[0], dims[1], lin);
-            arr.array[row][col] = flat[lin];
-        }
+        const total = arr.dimension.reduce((p, c) => p * c, 1);
+        if (flat.length !== total) throw new Error(`fromFlatArray: length mismatch (flat ${flat.length} vs expected ${total}).`);
+        // Preserve the characterized allocation for an empty higher dimension.
+        const allocated =
+            arr.dimension[0] *
+            Math.max(
+                1,
+                arr.dimension.slice(2).reduce((p, c) => p * c, 1),
+            ) *
+            arr.dimension[1];
+        if (!Array.isArray(arr.array) || MultiArrayStorage.logicalLength(arr) !== allocated) arr.array = new Array<ElementType>(allocated).fill(undefined);
+        for (let i = 0; i < total; i++) MultiArrayStorage.setLinear(arr, i, flat[i]);
     };
 
     /**
@@ -727,7 +744,7 @@ class MultiArray<ELEMENT = Elements> {
      * @param M Multidimensional array.
      * @returns Number of elements in M.
      */
-    public static readonly linearLength = (M: MultiArray): number => M.array.length * M.dimension[1];
+    public static readonly linearLength = (M: MultiArray): number => MultiArrayStorage.logicalLength(M);
 
     /**
      * Get dimension at index d of MultiArray M
@@ -796,10 +813,9 @@ class MultiArray<ELEMENT = Elements> {
     };
 
     public static readonly firstRow = <ELEMENT = Elements>(row: ElementType<ELEMENT>[], iscell?: boolean): MultiArray<ELEMENT> => {
-        const result = new MultiArray<ELEMENT>([1, row.length]);
-        result.array[0] = row;
-        result.array[0].forEach((element) => MultiArray.linkArrayElementParent(element, result));
-        result.isCell = iscell ?? false;
+        const result = new MultiArray<ELEMENT>([1, row.length], undefined, iscell);
+        result.array = row;
+        row.forEach((element) => MultiArray.linkArrayElementParent(element, result));
         return result;
     };
 
@@ -812,8 +828,19 @@ class MultiArray<ELEMENT = Elements> {
      */
     public static readonly appendRow = <ELEMENT = Elements>(M: MultiArray<ELEMENT>, row: ElementType<ELEMENT>[]): MultiArray<ELEMENT> => {
         row.forEach((element) => MultiArray.linkArrayElementParent(element, M));
-        M.array.push(row);
+        const oldRows = M.dimension[0],
+            columns = M.dimension[1],
+            old = M.array;
+        const previousLengths = MultiArrayStorage.rowLengths(M);
+        const extent = Math.max(columns, row.length, oldRows ? Math.ceil(old.length / oldRows) : 0);
+        const data = new Array<ElementType<ELEMENT>>((oldRows + 1) * extent);
+        for (let c = 0; c < extent; c++) {
+            for (let r = 0; r < oldRows; r++) if (c * oldRows + r in old) data[c * (oldRows + 1) + r] = old[c * oldRows + r];
+            if (c in row) data[c * (oldRows + 1) + oldRows] = row[c];
+        }
         M.dimension[0]++;
+        M.array = data;
+        if (previousLengths || row.length !== columns) MultiArrayStorage.recordRowLengths(M, [...(previousLengths ?? new Array(oldRows).fill(columns)), row.length]);
         return M;
     };
 
@@ -823,24 +850,21 @@ class MultiArray<ELEMENT = Elements> {
      * @returns String of unparsed MultiArray.
      */
     public static readonly unparse = (M: MultiArray, interpreter: RuntimeDisplay, _parentPrecedence = 0): string => {
-        const unparseRows = (row: ElementType[]) => row.map((value) => interpreter.Unparse(value)).join() + ';\n';
+        const unparseRows = (row: VectorRef<ElementType>) => MultiArrayStorage.mapVector(row, (value) => interpreter.Unparse(value)).join() + ';\n';
         let arraystr: string = '';
         if (M.dimension.reduce((p, c) => p * c, 1) === 0) {
             return `${M.isCell ? '{ }' : '[ ]'}(${M.dimension.join('x')})`;
         }
         if (M.dimension.length > 2) {
             let result = '';
-            for (let p = 0; p < M.array.length; p += M.dimension[0]) {
-                arraystr = M.array
-                    .slice(p, p + M.dimension[0])
-                    .map(unparseRows)
-                    .join('');
+            for (let p = 0; p < MultiArrayStorage.rowCount(M); p += M.dimension[0]) {
+                arraystr = MultiArrayStorage.mapRows(M, unparseRows, p, p + M.dimension[0]).join('');
                 arraystr = arraystr.substring(0, arraystr.length - 2);
                 result += `${M.isCell ? '{' : '['}${arraystr}${M.isCell ? '}' : ']'} (:,:,${MultiArray.linearIndexToSubscript(M.dimensionR, p).slice(1).join()})\n`;
             }
             return result;
         } else {
-            arraystr = M.array.map(unparseRows).join('');
+            arraystr = MultiArrayStorage.mapRows(M, unparseRows).join('');
             arraystr = arraystr.substring(0, arraystr.length - 2);
             return `${M.isCell ? '{' : '['}${arraystr}${M.isCell ? '}' : ']'}`;
         }
@@ -861,7 +885,7 @@ class MultiArray<ELEMENT = Elements> {
      * @returns String of unparsed MultiArray in MathML language.
      */
     public static readonly unparseMathML = (M: MultiArray, interpreter: RuntimeDisplay, _parentPrecedence = 0): string => {
-        const unparseRows = (row: ElementType[]) => `<mtr>${row.map((value) => `<mtd>${interpreter.UnparserMathML(value)}</mtd>`).join('')}</mtr>`;
+        const unparseRows = (row: VectorRef<ElementType>) => `<mtr>${MultiArrayStorage.mapVector(row, (value) => `<mtd>${interpreter.UnparserMathML(value)}</mtd>`).join('')}</mtr>`;
         const buildMrow = (rows: string) =>
             `<mrow><mo fence="true" stretchy="true">${M.isCell ? '{' : '['}</mo><mtable>${rows}</mtable><mo fence="true" stretchy="true">${M.isCell ? '}' : ']'}</mo></mrow>`;
         if (M.dimension.reduce((p, c) => p * c, 1) === 0) {
@@ -869,11 +893,8 @@ class MultiArray<ELEMENT = Elements> {
         }
         if (M.dimension.length > 2) {
             let result = '';
-            for (let p = 0; p < M.array.length; p += M.dimension[0]) {
-                const array = M.array
-                    .slice(p, p + M.dimension[0])
-                    .map(unparseRows)
-                    .join('');
+            for (let p = 0; p < MultiArrayStorage.rowCount(M); p += M.dimension[0]) {
+                const array = MultiArrayStorage.mapRows(M, unparseRows, p, p + M.dimension[0]).join('');
                 const subscript = MultiArray.linearIndexToSubscript(M.dimensionR, p)
                     .slice(1)
                     .map((d) => `<mn>${d}</mn>`)
@@ -882,7 +903,7 @@ class MultiArray<ELEMENT = Elements> {
             }
             return `<mtable>${result}</mtable>`;
         } else {
-            return buildMrow(M.array.map(unparseRows).join(''));
+            return buildMrow(MultiArrayStorage.mapRows(M, unparseRows).join(''));
         }
     };
 
@@ -894,7 +915,7 @@ class MultiArray<ELEMENT = Elements> {
     public static readonly fromCharString = (text: CharString): ElementType => {
         if (text.length > 0) {
             const result = new MultiArray(text.dimension);
-            result.array = [text.vector().map((char) => Complex.create(char.charCodeAt(0)))];
+            result.array = text.vector().map((char) => Complex.create(char.charCodeAt(0)));
             result.type = Complex.REAL;
             return MultiArray.MultiArrayToScalar(result);
         } else {
@@ -913,7 +934,7 @@ class MultiArray<ELEMENT = Elements> {
      */
     public static readonly characterVectorFromCharString = (text: CharString): MultiArray => {
         const result = new MultiArray(text.dimension);
-        result.array[0] = text.toCharacterScalars();
+        MultiArrayStorage.writeRow(result, 0, text.toCharacterScalars());
         result.type = CharString.STRING;
         return result;
     };
@@ -937,16 +958,17 @@ class MultiArray<ELEMENT = Elements> {
     };
 
     /**
-     * Linearize MultiArray in an array of ElementType using row-major
-     * order.
+     * Preserve the legacy flatten sequence: columns, then presentation rows
+     * across pages. For N-D values this differs from logical linear indexing.
      * @param M Array to flatten.
-     * @returns Elements in column-major logical order.
+     * @returns Elements in the characterized flatten order.
      */
     public static readonly flatten = (M: MultiArray): ElementType[] => {
+        if (MultiArrayStorage.rowCount(M) === 0) throw new TypeError("Cannot read properties of undefined (reading 'length')");
         const result: ElementType[] = [];
-        for (let p = 0; p < M.array[0].length; p++) {
-            for (let j = 0; j < M.array.length; j++) {
-                result.push(M.array[j][p]);
+        for (let p = 0; p < MultiArrayStorage.row(M, 0).length; p++) {
+            for (let j = 0; j < MultiArrayStorage.rowCount(M); j++) {
+                result.push(MultiArrayStorage.getMatrix(M, j, p));
             }
         }
         return result;
@@ -955,33 +977,13 @@ class MultiArray<ELEMENT = Elements> {
     /**
      * Linearize a `MultiArray` in MATLAB/Octave column-major logical order.
      *
-     * `MultiArray.array` stores the first two dimensions as a row/column grid
-     * and stacks later pages in the physical row dimension. This method walks
-     * that storage through the same mapping as
-     * `linearIndexToMultiArrayRowColumn`, preserving logical linear-index order
-     * without allocating one slice per page column.
+     * The result has independent positions and shares stored payloads. Missing
+     * slots are read as undefined, preserving the existing linearize contract.
      *
      * @param M Multidimensional array or scalar value.
      * @returns Elements of `M` in logical linear-index order.
      */
-    public static readonly linearize = (M: ElementType): ElementType[] => {
-        if (M instanceof MultiArray) {
-            const rows = M.dimension[0];
-            const columns = M.dimension[1];
-            const result = new Array<ElementType>(MultiArray.linearLength(M));
-            let index = 0;
-            for (let pageRow = 0; pageRow < M.array.length; pageRow += rows) {
-                for (let column = 0; column < columns; column++) {
-                    for (let row = 0; row < rows; row++) {
-                        result[index++] = M.array[pageRow + row][column];
-                    }
-                }
-            }
-            return result;
-        } else {
-            return [M];
-        }
-    };
+    public static readonly linearize = (M: ElementType): ElementType[] => (M instanceof MultiArray ? MultiArrayStorage.linearValues(M) : [M]);
 
     /**
      * Returns a empty array (0x0 matrix).
@@ -1205,7 +1207,7 @@ class MultiArray<ELEMENT = Elements> {
             return value;
         } else {
             const result = new MultiArray([1, 1]);
-            result.array[0] = [value];
+            MultiArrayStorage.writeRow(result, 0, [value]);
             result.type = value!.type ?? -1;
             return result;
         }
@@ -1234,7 +1236,7 @@ class MultiArray<ELEMENT = Elements> {
      */
     public static readonly MultiArrayToScalar = (value: ElementType): ElementType => {
         if (value instanceof MultiArray && value.dimension.length === 2 && value.dimension[0] === 1 && value.dimension[1] === 1) {
-            return value.array[0][0];
+            return value.array[MultiArrayStorage.rowColumnIndex(value.dimension, 0, 0)];
         } else {
             return value;
         }
@@ -1247,7 +1249,7 @@ class MultiArray<ELEMENT = Elements> {
      * @returns First element of a non-empty array, otherwise `value`.
      */
     public static readonly firstElement = (value: ElementType): ElementType => {
-        return value instanceof MultiArray && value.dimension.reduce((p: number, c: number) => p * c, 1) > 0 ? value.array[0][0] : value;
+        return value instanceof MultiArray && value.dimension.reduce((p: number, c: number) => p * c, 1) > 0 ? value.array[MultiArrayStorage.rowColumnIndex(value.dimension, 0, 0)] : value;
     };
 
     /**
@@ -1258,9 +1260,9 @@ class MultiArray<ELEMENT = Elements> {
     public static readonly firstVector = (M: ElementType): ElementType[] => {
         if (M instanceof MultiArray) {
             if (M.dimension[0] === 1) {
-                return M.array[0];
+                return MultiArray.fromRowVector(M);
             } else {
-                return M.array.map((row) => row[0]);
+                return MultiArrayStorage.mapRows(M, (row) => row.data[row.offset + 0 * row.increment]);
             }
         } else {
             return [M];
@@ -1274,8 +1276,9 @@ class MultiArray<ELEMENT = Elements> {
      */
     public static readonly copy = (M: MultiArray): MultiArray => {
         const result = new MultiArray(M.dimension, undefined, M.isCell);
-        result.array = M.array.map((row) => row.map((value) => RuntimeValue.copy(value)));
+        result.array = MultiArrayStorage.mapRowOrder(M, (_value, _column, _row, _rowIndex) => ((value) => RuntimeValue.copy(value))(_value));
         result.type = M.type;
+        MultiArrayStorage.copyRowLengths(M, result);
         result.emptyStructureFields = M.emptyStructureFields?.slice();
         return result;
     };
@@ -1287,8 +1290,9 @@ class MultiArray<ELEMENT = Elements> {
      */
     public copy(): MultiArray<ELEMENT> {
         const result = new MultiArray<ELEMENT>(this.dimension, undefined, this.isCell);
-        result.array = this.array.map((row) => row.map((value: ElementType<ELEMENT>) => RuntimeValue.copy(value)));
+        result.array = MultiArrayStorage.mapRowOrder(this, (_value, _column, _row, _rowIndex) => ((value: ElementType<ELEMENT>) => RuntimeValue.copy(value))(_value));
         result.type = this.type;
+        MultiArrayStorage.copyRowLengths(this, result);
         result.emptyStructureFields = this.emptyStructureFields?.slice();
         return result;
     }
@@ -1307,10 +1311,10 @@ class MultiArray<ELEMENT = Elements> {
         if (M.dimension.some((dim) => dim === 0)) {
             return Complex.false();
         }
-        for (let i = 0; i < M.array.length; i++) {
-            const row = M.array[i];
+        for (let i = 0; i < MultiArrayStorage.rowCount(M); i++) {
+            const row = MultiArrayStorage.row(M, i);
             for (let j = 0; j < M.dimension[1]; j++) {
-                const value = MultiArray.numericElement(row[j], 'toLogical').toLogical();
+                const value = MultiArray.numericElement(row.data[row.offset + j * row.increment], 'toLogical').toLogical();
                 if (Complex.realEquals(value, 0)) {
                     /* if (value.re.eq(0)) { */
                     return Complex.false();
@@ -1329,10 +1333,10 @@ class MultiArray<ELEMENT = Elements> {
         if (this.dimension.some((dim) => dim === 0)) {
             return Complex.false();
         }
-        for (let i = 0; i < this.array.length; i++) {
-            const row = this.array[i];
+        for (let i = 0; i < MultiArrayStorage.rowCount(this); i++) {
+            const row = MultiArrayStorage.row(this, i);
             for (let j = 0; j < this.dimension[1]; j++) {
-                const value = MultiArray.numericElement(row[j], 'toLogical').toLogical();
+                const value = MultiArray.numericElement(row.data[row.offset + j * row.increment], 'toLogical').toLogical();
                 if (Complex.realEquals(value, 0)) {
                     /* if (value.re.eq(0)) { */
                     return Complex.false();
@@ -1362,13 +1366,16 @@ class MultiArray<ELEMENT = Elements> {
         if (MultiArray.arrayEquals(dimM, resultDimension)) {
             return;
         }
-        const blankValue: ElementType = fill ? MultiArray.blankValueForExpansion(fill) : M.isCell ? MultiArray.emptyArray() : MultiArray.blankValueForExpansion(M.array[0]?.[0]);
+        const blankValue: ElementType = fill
+            ? MultiArray.blankValueForExpansion(fill)
+            : M.isCell
+              ? MultiArray.emptyArray()
+              : MultiArray.blankValueForExpansion(M.array[MultiArrayStorage.rowColumnIndex(M.dimension, 0, 0)]);
         const result = new MultiArray(resultDimension, blankValue, M.isCell);
         for (let n = 0; n < MultiArray.linearLength(M); n++) {
-            const [i, j] = MultiArray.linearIndexToMultiArrayRowColumn(M.dimension[0], M.dimension[1], n);
             const subscriptM = MultiArray.linearIndexToSubscript(M.dimension, n);
-            const [p, q] = MultiArray.subscriptToMultiArrayRowColumn(result.dimension, subscriptM);
-            result.array[p][q] = M.array[i][j];
+            const resultIndex = MultiArray.subscriptToLinearIndex(result.dimension, subscriptM);
+            MultiArrayStorage.setLinear(result, resultIndex, MultiArrayStorage.getLinear(M, n));
         }
         MultiArray.removeSingletonTail(result.dimension);
         M.dimension = result.dimension;
@@ -1406,8 +1413,7 @@ class MultiArray<ELEMENT = Elements> {
         } else {
             result = new MultiArray(dimension);
             MultiArray.rawMapLinearIndex(M, (element, index) => {
-                const [i, j] = MultiArray.linearIndexToMultiArrayRowColumn(result.dimension[0], result.dimension[1], index);
-                result.array[i][j] = element;
+                MultiArrayStorage.setLinear(result, index, element);
                 return element;
             });
         }
@@ -1431,7 +1437,7 @@ class MultiArray<ELEMENT = Elements> {
             expanded[i] = Complex.create(n);
         }
         const result = new MultiArray([1, expanded.length]);
-        result.array = [expanded];
+        result.array = expanded;
         MultiArray.setType(result);
         return result;
     };
@@ -1444,7 +1450,7 @@ class MultiArray<ELEMENT = Elements> {
     public static readonly expandColon = (length: number): MultiArray => {
         const result = new MultiArray([length, 1]);
         for (let i = 0; i < length; i++) {
-            result.array[i] = [Complex.create(i + 1)];
+            MultiArrayStorage.writeRow(result, i, [Complex.create(i + 1)]);
         }
         MultiArray.setType(result);
         return result;
@@ -1459,7 +1465,7 @@ class MultiArray<ELEMENT = Elements> {
     public static readonly haveAnyComplex = (M: MultiArray): boolean => {
         for (let i = 0; i < M.dimension[0]; i++) {
             for (let j = 0; j < M.dimension[1]; j++) {
-                if (!Complex.imagIsZero(MultiArray.numericElement(M.array[i][j], 'haveAnyComplex'))) return true;
+                if (!Complex.imagIsZero(MultiArray.numericElement(M.array[MultiArrayStorage.rowColumnIndex(M.dimension, i, j)], 'haveAnyComplex'))) return true;
             }
         }
         return false;
@@ -1620,7 +1626,8 @@ class MultiArray<ELEMENT = Elements> {
      */
     public static readonly scalarOpMultiArray = (op: TBinaryOperationName, left: ComplexType, right: MultiArray): MultiArray => {
         const result = new MultiArray(right.dimension);
-        result.array = right.array.map((row) => row.map((value) => Complex[op](left, value as ComplexType)));
+        result.array = MultiArrayStorage.mapRowOrder(right, (_value, _column, _row, _rowIndex) => ((value) => Complex[op](left, value as ComplexType))(_value));
+        MultiArrayStorage.copyRowLengths(right, result);
         MultiArray.setType(result);
         return result;
     };
@@ -1634,7 +1641,7 @@ class MultiArray<ELEMENT = Elements> {
      */
     public static readonly MultiArrayOpScalar = (op: TBinaryOperationName, left: MultiArray, right: ComplexType): MultiArray => {
         const result = new MultiArray(left.dimension);
-        result.array = left.array.map((row) => row.map((value) => Complex[op](value as ComplexType, right)));
+        result.array = MultiArrayStorage.mapRowOrder(left, (_value, _column, _row, _rowIndex) => ((value) => Complex[op](value as ComplexType, right))(_value));
         MultiArray.setType(result);
         return result;
     };
@@ -1647,7 +1654,7 @@ class MultiArray<ELEMENT = Elements> {
      */
     public static readonly leftOperation = (op: TUnaryOperationLeftName, right: MultiArray): MultiArray => {
         const result = new MultiArray(right.dimension);
-        result.array = right.array.map((row) => row.map((value) => Complex[op](value as ComplexType)));
+        result.array = MultiArrayStorage.mapRowOrder(right, (_value, _column, _row, _rowIndex) => ((value) => Complex[op](value as ComplexType))(_value));
         MultiArray.setType(result);
         return result;
     };
@@ -1668,8 +1675,8 @@ class MultiArray<ELEMENT = Elements> {
      * Map two arrays with MATLAB/Octave singleton expansion.
      *
      * The callback receives values in logical linear order while this helper
-     * translates those coordinates back to the project page-stacked physical
-     * row/column storage. Use it when an operation is element-wise but not
+     * translates broadcasted subscripts to canonical column-major positions.
+     * Use it when an operation is element-wise but not
      * necessarily one of the `Complex` dispatcher names.
      *
      * @param left Left operand.
@@ -1728,16 +1735,19 @@ class MultiArray<ELEMENT = Elements> {
         const resultStrides = MultiArray.computeStrides(resultDim);
         const totalElements = resultDim.reduce((a, b) => a * b, 1);
         const result = new MultiArray(resultDim);
-
-        const rowsL = leftDim[0],
-            colsL = leftDim[1] || 1,
-            pageLenL = rowsL * colsL;
-        const rowsR = rightDim[0],
-            colsR = rightDim[1] || 1,
-            pageLenR = rowsR * colsR;
-        const rowsO = resultDim[0],
-            colsO = resultDim[1] || 1,
-            pageLenO = rowsO * colsO;
+        // Shape/strides stay fixed during callbacks; replacement storage stays live.
+        const leftStorage = {
+            get array() {
+                return left.array;
+            },
+            dimension: leftDim,
+        };
+        const rightStorage = {
+            get array() {
+                return right.array;
+            },
+            dimension: rightDim,
+        };
 
         for (let n = 0; n < totalElements; n++) {
             let leftIndexLinear = 0;
@@ -1750,22 +1760,10 @@ class MultiArray<ELEMENT = Elements> {
                 rightIndexLinear += rcoord * rightStrides[d];
             }
 
-            const pageL = Math.floor(leftIndexLinear / pageLenL);
-            const indexPageL = leftIndexLinear - pageL * pageLenL;
-            const i = pageL * rowsL + (indexPageL % rowsL);
-            const j = Math.floor(indexPageL / rowsL);
-
-            const pageR = Math.floor(rightIndexLinear / pageLenR);
-            const indexPageR = rightIndexLinear - pageR * pageLenR;
-            const k = pageR * rowsR + (indexPageR % rowsR);
-            const l = Math.floor(indexPageR / rowsR);
-
-            const pageO = Math.floor(n / pageLenO);
-            const indexPageO = n - pageO * pageLenO;
-            const o = pageO * rowsO + (indexPageO % rowsO);
-            const p = Math.floor(indexPageO / rowsO);
-
-            result.array[o][p] = yield { left: left.array[i][j], right: right.array[k][l] };
+            result.array[n] = yield {
+                left: MultiArrayStorage.getLinear(leftStorage, leftIndexLinear),
+                right: MultiArrayStorage.getLinear(rightStorage, rightIndexLinear),
+            };
         }
         MultiArray.setType(result);
         return result;
@@ -1778,9 +1776,9 @@ class MultiArray<ELEMENT = Elements> {
      * @param callback Callback function.
      * @returns A new MultiArray with each element being the result of the callback function.
      */
-    public static readonly rawMap = (M: MultiArray, callback: Function): MultiArray => {
+    public static readonly rawMap = (M: MultiArray, callback: (element: ElementType, columnIndex: number, row: VectorRef<ElementType>) => ElementType): MultiArray => {
         const result = new MultiArray(M.dimension);
-        result.array = M.array.map((row) => row.map(callback as (value: ElementType, index: number, array: ElementType[]) => ElementType));
+        result.array = MultiArrayStorage.mapRowOrder(M, (value, column, row) => callback(value, column, row));
         MultiArray.setType(result);
         return result;
     };
@@ -1796,7 +1794,7 @@ class MultiArray<ELEMENT = Elements> {
      */
     public static readonly rawMapRowColumn = (M: MultiArray, callback: (element: ElementType, i: number, j: number) => ElementType): MultiArray => {
         const result = new MultiArray(M.dimension);
-        result.array = M.array.map((row, i) => row.map((element, j) => callback(element, i, j)));
+        result.array = MultiArrayStorage.mapRowOrder(M, (value, column, _row, rowIndex) => callback(value, rowIndex, column));
         MultiArray.setType(result);
         return result;
     };
@@ -1812,8 +1810,8 @@ class MultiArray<ELEMENT = Elements> {
      */
     public static readonly rawMapLinearIndex = (M: MultiArray, callback: (element: ElementType, index: number, i?: number, j?: number) => ElementType): MultiArray => {
         const result = new MultiArray(M.dimension);
-        result.array = M.array.map((row, i) =>
-            row.map((element, j) => callback(element, Math.floor(i / M.dimension[0]) * M.dimension[0] * M.dimension[1] + j * M.dimension[0] + (i % M.dimension[0]), i, j)),
+        result.array = MultiArrayStorage.mapRowOrder(M, (value, column, _row, rowIndex) =>
+            callback(value, MultiArray.rowColumnToLinearIndex(M.dimension, rowIndex, column), rowIndex, column),
         );
         MultiArray.setType(result);
         return result;
@@ -1832,7 +1830,7 @@ class MultiArray<ELEMENT = Elements> {
     public static readonly alongDimensionMap = (dimension: number, M: MultiArray, callback: (element: ElementType, d: number, i: number, j: number) => ElementType): MultiArray => {
         const result = new MultiArray(M.dimension);
         if (dimension >= M.dimension.length) {
-            result.array = M.array.map((row, i) => row.map((element, j) => callback(element, 0, i, j)));
+            result.array = MultiArrayStorage.mapRowOrder(M, (_value, _column, _row, i) => ((element, j) => callback(element, 0, i, j))(_value, _column));
         } else {
             const subscriptC = M.dimension.slice();
             subscriptC[dimension] = 1;
@@ -1844,10 +1842,12 @@ class MultiArray<ELEMENT = Elements> {
                     args[dimension] = [d];
                     const subscriptM = MultiArray.linearIndexToSubscript(subscriptC, n).map((s, r) => args[r][s - 1]);
                     const [i, j] = MultiArray.subscriptToMultiArrayRowColumn(M.dimension, subscriptM);
-                    if (!result.array[i]) {
-                        result.array[i] = [];
-                    }
-                    result.array[i][j] = callback(M.array[i][j], subscriptM[dimension] - 1, i, j);
+                    result.array[MultiArrayStorage.rowColumnIndex(result.dimension, i, j)] = callback(
+                        M.array[MultiArrayStorage.rowColumnIndex(M.dimension, i, j)],
+                        subscriptM[dimension] - 1,
+                        i,
+                        j,
+                    );
                 }
             }
         }
@@ -1885,8 +1885,7 @@ class MultiArray<ELEMENT = Elements> {
         const subscripts = new Array(dims.length).fill(1);
         subscripts[dimension] = index + 1; // +1 because subscript is 1-based in its implementation of subscriptToLinearIndex.
         const linearIndex = MultiArray.subscriptToLinearIndex(dims, subscripts);
-        const [i, j] = MultiArray.linearIndexToMultiArrayRowColumn(dims[0], dims[1], linearIndex);
-        return M.array[i][j];
+        return MultiArrayStorage.getLinear(M, linearIndex);
     };
 
     /**
@@ -1931,7 +1930,7 @@ class MultiArray<ELEMENT = Elements> {
     public static readonly reduceToArray = (dimension: number, M: MultiArray): MultiArray<ReducedArrayLine> => {
         if (dimension >= M.dimension.length) {
             const result = new MultiArray<ReducedArrayLine>(M.dimension);
-            result.array = M.array.map((row) => row.map((element) => [element]));
+            result.array = MultiArrayStorage.mapRowOrder(M, (_value, _column, _row, _rowIndex) => ((element) => [element])(_value));
             result.type = M.type;
             return result;
         } else {
@@ -1950,13 +1949,13 @@ class MultiArray<ELEMENT = Elements> {
                     const [i, j] = MultiArray.linearIndexToMultiArrayRowColumn(M.dimension[0], M.dimension[1], linearM);
                     const [p, q] = MultiArray.linearIndexToMultiArrayRowColumn(result.dimension[0], result.dimension[1], n);
                     if (d === 1) {
-                        result.array[p][q] = [M.array[i][j]];
+                        result.array[MultiArrayStorage.rowColumnIndex(result.dimension, p, q)] = [M.array[MultiArrayStorage.rowColumnIndex(M.dimension, i, j)]];
                     } else {
-                        const line = result.array[p][q];
+                        const line = result.array[MultiArrayStorage.rowColumnIndex(result.dimension, p, q)];
                         if (!MultiArray.isReducedArrayLine(line)) {
                             throw new Error('reduceToArray: invalid reduced slot.');
                         }
-                        line.push(M.array[i][j]);
+                        line.push(M.array[MultiArrayStorage.rowColumnIndex(M.dimension, i, j)]);
                     }
                 }
             }
@@ -1997,7 +1996,9 @@ class MultiArray<ELEMENT = Elements> {
                 const linearM = MultiArray.subscriptToLinearIndex(M.dimension, subscriptM);
                 const [i, j] = MultiArray.linearIndexToMultiArrayRowColumn(M.dimension[0], M.dimension[1], linearM);
                 const [p, q] = MultiArray.linearIndexToMultiArrayRowColumn(result.dimension[0], result.dimension[1], n);
-                result.array[p][q] = initial ? callback(initial, M.array[i][j], n) : M.array[i][j];
+                result.array[MultiArrayStorage.rowColumnIndex(result.dimension, p, q)] = initial
+                    ? callback(initial, M.array[MultiArrayStorage.rowColumnIndex(M.dimension, i, j)], n)
+                    : M.array[MultiArrayStorage.rowColumnIndex(M.dimension, i, j)];
             }
             for (let d = 2; d <= M.dimension[dimension]; d++) {
                 const subscriptC = M.dimension.slice();
@@ -2012,7 +2013,11 @@ class MultiArray<ELEMENT = Elements> {
                     const subscriptP = MultiArray.linearIndexToSubscript(result.dimension, n);
                     subscriptP[dimension] = 1;
                     const [r, s] = MultiArray.subscriptToMultiArrayRowColumn(result.dimension, subscriptP);
-                    result.array[p][q] = callback(result.array[r][s], M.array[i][j], n);
+                    result.array[MultiArrayStorage.rowColumnIndex(result.dimension, p, q)] = callback(
+                        result.array[MultiArrayStorage.rowColumnIndex(result.dimension, r, s)],
+                        M.array[MultiArrayStorage.rowColumnIndex(M.dimension, i, j)],
+                        n,
+                    );
                 }
             }
             MultiArray.setType(result);
@@ -2077,7 +2082,7 @@ class MultiArray<ELEMENT = Elements> {
                 subscript[dimension] += shift;
                 const [i, j] = MultiArray.subscriptToMultiArrayRowColumn(result.dimension, subscript);
                 const [p, q] = MultiArray.linearIndexToMultiArrayRowColumn(array.dimension[0], array.dimension[1], n);
-                result.array[i][j] = array.array[p][q];
+                result.array[MultiArrayStorage.rowColumnIndex(result.dimension, i, j)] = array.array[MultiArrayStorage.rowColumnIndex(array.dimension, p, q)];
             }
         });
         MultiArray.setType(result);
@@ -2090,15 +2095,13 @@ class MultiArray<ELEMENT = Elements> {
      * @returns
      */
     private static readonly splitLastDimension = (M: MultiArray): MultiArray[] => {
-        const result = [];
-        const lastDim = M.dimension[M.dimension.length - 1];
-        for (let i = 0; i < lastDim; i++) {
-            const sliceLength = M.array.length / lastDim;
-            const array = new MultiArray(M.dimension.slice(0, -1));
-            array.array = M.array.slice(i * sliceLength, (i + 1) * sliceLength);
-            result.push(array);
-        }
-        return result;
+        const count = M.dimension[M.dimension.length - 1],
+            length = M.array.length / count;
+        return Array.from({ length: count }, (_, i) => {
+            const result = new MultiArray(M.dimension.slice(0, -1));
+            result.array = M.array.slice(i * length, (i + 1) * length);
+            return result;
+        });
     };
 
     /**
@@ -2139,9 +2142,9 @@ class MultiArray<ELEMENT = Elements> {
         if (MultiArray.isEmpty(M)) return M;
         if (M.isCell) {
             const rows: ElementType[][] = [];
-            for (const row of M.array) {
+            for (const row of MultiArrayStorage.rowReferences(M)) {
                 const values: ElementType[] = [];
-                for (const element of row) {
+                for (const element of vectorValues(row)) {
                     const expanded = yield { element };
                     for (const value of expanded) {
                         if (value) value.parent = M;
@@ -2152,7 +2155,7 @@ class MultiArray<ELEMENT = Elements> {
             }
             if (rows.length > 1 && rows.some((row) => row.length !== rows[0].length)) throw new EvalError('evaluate: dimension mismatch');
             const result = new MultiArray([rows.length, rows[0]?.length ?? 0], undefined, true);
-            result.array = rows;
+            MultiArrayStorage.assignRows(result, rows);
             for (const row of rows) for (const element of row) if (element) element.parent = result;
             return result;
         }
@@ -2160,7 +2163,13 @@ class MultiArray<ELEMENT = Elements> {
         if (!MultiArray.isInstanceOf(result)) return result;
         result.isCell = M.isCell;
         MultiArray.setType(result);
-        if (result.dimension.length === 2 && result.dimension[0] === 1 && result.dimension[1] === 1 && CharString.isInstanceOf(result.array[0][0])) return result.array[0][0];
+        if (
+            result.dimension.length === 2 &&
+            result.dimension[0] === 1 &&
+            result.dimension[1] === 1 &&
+            CharString.isInstanceOf(result.array[MultiArrayStorage.rowColumnIndex(result.dimension, 0, 0)])
+        )
+            return result.array[MultiArrayStorage.rowColumnIndex(result.dimension, 0, 0)];
         return result;
     }
 
@@ -2179,9 +2188,9 @@ class MultiArray<ELEMENT = Elements> {
         }
         const rows: MultiArray[] = [];
         const overloadedRows: ElementType[] = [];
-        for (const row of M.array) {
+        for (const row of MultiArrayStorage.rowReferences(M)) {
             const values: ElementType[] = [];
-            for (const element of row) values.push(...(yield { element }));
+            for (const element of vectorValues(row)) values.push(...(yield { element }));
             const overloaded = values.length > 1 && interpreter?.concatenateOverload ? (yield { concatenation: 'horzcat', values, parent: M })[0] : undefined;
             overloadedRows.push(overloaded as ElementType);
             if (typeof overloaded !== 'undefined') rows.push(MultiArray.scalarToMultiArray(overloaded as ElementType));
@@ -2639,7 +2648,7 @@ class MultiArray<ELEMENT = Elements> {
     private static colon(n: number): MultiArray {
         const arr = new MultiArray([1, n], Complex.zero());
         for (let i = 0; i < n; i++) {
-            arr.array[0][i] = Complex.create(i + 1);
+            arr.array[MultiArrayStorage.rowColumnIndex(arr.dimension, 0, i)] = Complex.create(i + 1);
         }
         return arr;
     }
@@ -2913,9 +2922,8 @@ class MultiArray<ELEMENT = Elements> {
      * Retrieve an element from a MultiArray using a 0-based linear index.
      *
      * This method provides a unified access path for both plain values and
-     * structured field access. It converts the linear index into (row, column)
-     * coordinates assuming column-major order (MATLAB semantics), then retrieves
-     * the corresponding element.
+     * structured field access. It retrieves the canonical linear slot directly,
+     * using column-major order (MATLAB semantics).
      *
      * If a non-empty `field` path is provided, the access is delegated to
      * Structure.getField, allowing nested field resolution (e.g., A(i).field.subfield).
@@ -2934,8 +2942,8 @@ class MultiArray<ELEMENT = Elements> {
      *   `applyLinearSelection` and indexing pipelines.
      */
     private static readonly getElementByLinearIndex = (M: MultiArray, linearIndex: number, field: string[]): ElementType => {
-        const [i, j] = MultiArray.linearIndexToMultiArrayRowColumn(M.dimension[0], M.dimension[1], linearIndex);
-        return field.length > 0 ? MultiArray.getStructureField(M.array[i][j], field) : M.array[i][j];
+        const element = MultiArrayStorage.getLinear(M, linearIndex);
+        return field.length > 0 ? MultiArray.getStructureField(element, field) : element;
     };
 
     /**
@@ -2944,8 +2952,8 @@ class MultiArray<ELEMENT = Elements> {
      * This function is the write counterpart of `getElementByLinearIndex` and
      * centralizes all element assignment at the lowest level of the indexing pipeline.
      *
-     * The linear index is assumed to be **0-based** and mapped to (row, column)
-     * coordinates according to MATLAB/Octave column-major semantics.
+     * The linear index is assumed to be **0-based** and addresses the canonical
+     * storage directly according to MATLAB/Octave column-major semantics.
      *
      * If a field path is provided, the assignment is performed on a nested
      * structure field instead of directly replacing the element.
@@ -2959,11 +2967,10 @@ class MultiArray<ELEMENT = Elements> {
      * @throws Error If field access is invalid for the target element.
      */
     private static readonly setElementByLinearIndex = (M: MultiArray, linearIndex: number, value: ElementType, field: string[]): void => {
-        const [i, j] = MultiArray.linearIndexToMultiArrayRowColumn(M.dimension[0], M.dimension[1], linearIndex);
         if (field.length > 0) {
-            MultiArray.structureAssignFieldPath(M.array[i][j], field, value);
+            MultiArray.structureAssignFieldPath(MultiArrayStorage.getLinear(M, linearIndex), field, value);
         } else {
-            M.array[i][j] = value;
+            MultiArrayStorage.setLinear(M, linearIndex, value);
         }
     };
 
@@ -3025,7 +3032,7 @@ class MultiArray<ELEMENT = Elements> {
             const rows = idx.argsLength[0];
             const result = new MultiArray([rows, 1]);
             for (let i = 0; i < rows; i++) {
-                result.array[i][0] = resultFull.array[i][0];
+                result.array[MultiArrayStorage.rowColumnIndex(result.dimension, i, 0)] = resultFull.array[MultiArrayStorage.rowColumnIndex(resultFull.dimension, i, 0)];
             }
             MultiArray.setType(result);
             return result;
@@ -3044,7 +3051,7 @@ class MultiArray<ELEMENT = Elements> {
             let k = 0;
             for (let j = 0; j < cols; j++) {
                 for (let i = 0; i < rows; i++) {
-                    result.array[i][j] = linear[k++];
+                    result.array[MultiArrayStorage.rowColumnIndex(result.dimension, i, j)] = linear[k++];
                 }
             }
             MultiArray.setType(result);
@@ -3070,8 +3077,7 @@ class MultiArray<ELEMENT = Elements> {
         }
         const result = new MultiArray(indexDimension);
         for (let n = 0; n < selected.length; n++) {
-            const [i, j] = MultiArray.linearIndexToMultiArrayRowColumn(result.dimension[0], result.dimension[1], n);
-            result.array[i][j] = selected[n];
+            MultiArrayStorage.setLinear(result, n, selected[n]);
         }
         return MultiArray.preserveEmptyStructureSchema(source, result);
     };
@@ -3553,7 +3559,7 @@ class MultiArray<ELEMENT = Elements> {
         const resultFull = new MultiArray(idx.argsLength);
         for (let n = 0; n < selected.length; n++) {
             const [p, q] = MultiArray.subscriptToMultiArrayRowColumn(resultFull.dimension, MultiArray.linearIndexToSubscript(resultFull.dimension, n));
-            resultFull.array[p][q] = selected[n];
+            resultFull.array[MultiArrayStorage.rowColumnIndex(resultFull.dimension, p, q)] = selected[n];
         }
         MultiArray.setType(resultFull);
         return MultiArray.collapseResult(resultFull, M.dimension, idx, plan);
@@ -3690,7 +3696,7 @@ class MultiArray<ELEMENT = Elements> {
                 if (!(entry.node instanceof MultiArray)) {
                     throw new TypeError('internal error: index assignment target is not an array.');
                 }
-                entry.node.array[0][0] = value;
+                entry.node.array[MultiArrayStorage.rowColumnIndex(entry.node.dimension, 0, 0)] = value;
             }
         } else {
             const createCellArray = field.length === 0 && right.isCell;
@@ -3900,7 +3906,7 @@ class MultiArray<ELEMENT = Elements> {
         let k = 0;
         for (let i = 0; i < kept.length; i++) {
             const [p, q] = MultiArray.subscriptToMultiArrayRowColumn(result.dimension, MultiArray.linearIndexToSubscript(result.dimension, i));
-            result.array[p][q] = kept[k++];
+            result.array[MultiArrayStorage.rowColumnIndex(result.dimension, p, q)] = kept[k++];
         }
         MultiArray.setType(result);
         M.array = result.array;
@@ -3992,7 +3998,7 @@ class MultiArray<ELEMENT = Elements> {
                                 bestIndex = Complex.create(d + 1);
                             }
                         }
-                        indexM.array[i][j] = bestIndex;
+                        indexM.array[MultiArrayStorage.rowColumnIndex(indexM.dimension, i, j)] = bestIndex;
                         return best;
                     });
                     MultiArray.setType(resultM);
@@ -4015,9 +4021,9 @@ class MultiArray<ELEMENT = Elements> {
                         const reduced = MultiArray.reduceToArray(dimension, M);
                         const resultM = new MultiArray(reduced.dimension);
                         const indexM = new MultiArray(reduced.dimension);
-                        for (let i = 0; i < indexM.array.length; i++) {
-                            for (let j = 0; j < indexM.array[i].length; j++) {
-                                const arrayLine = reduced.array[i][j];
+                        for (let i = 0; i < MultiArrayStorage.rowCount(indexM); i++) {
+                            for (let j = 0; j < MultiArrayStorage.row(indexM, i).length; j++) {
+                                const arrayLine = reduced.array[MultiArrayStorage.rowColumnIndex(reduced.dimension, i, j)];
                                 if (!MultiArray.isReducedComplexArrayLine(arrayLine)) {
                                     throw new Error(`${op}: invalid reduced array slot.`);
                                 }
@@ -4030,8 +4036,8 @@ class MultiArray<ELEMENT = Elements> {
                                         bestIndex = d + 1;
                                     }
                                 }
-                                resultM.array[i][j] = best;
-                                indexM.array[i][j] = Complex.create(bestIndex);
+                                resultM.array[MultiArrayStorage.rowColumnIndex(resultM.dimension, i, j)] = best;
+                                indexM.array[MultiArrayStorage.rowColumnIndex(indexM.dimension, i, j)] = Complex.create(bestIndex);
                             }
                         }
                         MultiArray.setType(resultM);
