@@ -1,6 +1,7 @@
 import { MatrixStorage } from './MatrixStorage';
 import { CharString } from './CharString';
 import { Complex, ComplexType } from './Complex';
+import { ComplexNumber } from './ComplexNumber';
 import { type ElementType, MultiArray } from './MultiArray';
 import { Structure, type StructureFieldValue } from './Structure';
 import { ClassDefinition } from './ClassDefinition';
@@ -3185,7 +3186,8 @@ abstract class CoreFunctions {
             if (axis < shape.length) shape[axis] = 1;
             return MultiArray.MultiArrayToScalar(new MultiArray(shape, () => Complex.copy(initial)));
         }
-        if ((source.dimension[axis] ?? 1) === 1) {
+        const axisLen = source.dimension[axis] ?? 1;
+        if (axisLen === 1) {
             const singleton = MultiArray.alongDimensionMap(axis, source, (element) => {
                 if (!Complex.isInstanceOf(element)) throw new EvalError(`${name}: input must be numeric or logical.`);
                 if (omitNaN && CoreFunctions.numericValueIsNaN(element)) return Complex.copy(initial);
@@ -3194,6 +3196,66 @@ abstract class CoreFunctions {
                 return value;
             });
             return MultiArray.MultiArrayToScalar(singleton);
+        }
+        if (Complex.engine === 'number' && !MultiArrayStorage.rowLengths(source)) {
+            const dims = source.dimension;
+            let innerStride = 1;
+            for (let k = 0; k < axis; k++) innerStride *= dims[k];
+            let outerCount = 1;
+            for (let k = axis + 1; k < dims.length; k++) outerCount *= dims[k];
+            const outerStride = innerStride * axisLen;
+            const outLen = innerStride * outerCount;
+            const srcArr = source.array;
+            let allPlain = srcArr.length === outerCount * outerStride;
+            if (allPlain) {
+                const out = new Array<ElementType>(outLen);
+                let maxType = -Infinity;
+                const isSum = name === 'sum';
+                for (let outer = 0, dstBase = 0, srcOuterBase = 0; outer < outerCount; outer++, dstBase += innerStride, srcOuterBase += outerStride) {
+                    for (let inner = 0; inner < innerStride; inner++) {
+                        let accRe = isSum ? 0 : 1;
+                        let accIm = 0;
+                        let idx = srcOuterBase + inner;
+                        for (let d = 0; d < axisLen; d++, idx += innerStride) {
+                            const item = srcArr[idx];
+                            if (typeof item !== 'object' || item === null || (item as { constructor?: unknown }).constructor !== ComplexNumber) {
+                                allPlain = false;
+                                break;
+                            }
+                            const r = (item as ComplexNumber).re;
+                            const im = (item as ComplexNumber).im;
+                            if (omitNaN && (Number.isNaN(r) || Number.isNaN(im))) continue;
+                            if (isSum) {
+                                accRe += r;
+                                accIm += im;
+                            } else if (accIm === 0 && im === 0) {
+                                accRe *= r;
+                                accIm = 0;
+                            } else {
+                                const nextRe = accRe * r - accIm * im;
+                                accIm = accRe * im + accIm * r;
+                                accRe = nextRe;
+                            }
+                        }
+                        if (!allPlain) break;
+                        const cell = new ComplexNumber(accRe, accIm);
+                        out[dstBase + inner] = cell;
+                        if (cell.type > maxType) maxType = cell.type;
+                    }
+                    if (!allPlain) break;
+                }
+                if (allPlain) {
+                    const dimResult = dims.slice();
+                    dimResult[axis] = 1;
+                    const result = new MultiArray();
+                    result.dimension = dimResult;
+                    MultiArray.appendSingletonTail(result.dimension, 2);
+                    MultiArray.removeSingletonTail(result.dimension);
+                    result.array = out;
+                    result.type = maxType;
+                    return MultiArray.MultiArrayToScalar(result);
+                }
+            }
         }
         const result = MultiArray.reduceFactory(callback, 'reduce', initial)(source, Complex.create(axis + 1));
         if (!Complex.isInstanceOf(result) && !MultiArray.isInstanceOf(result)) throw new EvalError('Invalid reduction result.');

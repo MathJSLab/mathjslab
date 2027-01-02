@@ -71,13 +71,18 @@ class ComplexNumber implements TypeOfComplex.ComplexInterface<number, number, un
     );
 
     public constructor(re?: TypeOfComplex.NumLike<number>, im?: TypeOfComplex.NumLike<number>, type?: TypeOfComplex.NumType<number>, parent?: TypeOfComplex.NumParent<unknown>) {
-        this.re = typeof re !== 'undefined' ? Number(re) : 0;
-        this.im = typeof im !== 'undefined' ? Number(im) : 0;
-        this.type = type ?? ComplexNumber.COMPLEX;
+        const real = typeof re === 'number' ? re : typeof re !== 'undefined' ? Number(re) : 0;
+        const imag = typeof im === 'number' ? im : typeof im !== 'undefined' ? Number(im) : 0;
+        this.re = real;
+        this.im = imag;
+        if (imag === 0) {
+            this.type = type === ComplexNumber.LOGICAL && (real === 0 || real === 1) ? ComplexNumber.LOGICAL : ComplexNumber.REAL;
+        } else {
+            this.type = ComplexNumber.COMPLEX;
+        }
         if (parent) {
             this.parent = parent;
         }
-        ComplexNumber.setNumberType(this);
     }
 
     public static readonly create = (
@@ -146,9 +151,11 @@ class ComplexNumber implements TypeOfComplex.ComplexInterface<number, number, un
         number
     >(ComplexNumber);
 
-    public static copy: TypeOfComplex.OneArgComplexHandler<number, ComplexNumber> = TypeOfComplex.copyFactory<number, ComplexNumber>(ComplexNumber);
+    public static copy: TypeOfComplex.OneArgComplexHandler<number, ComplexNumber> = (value: ComplexNumber): ComplexNumber => new ComplexNumber(value.re, value.im, value.type);
 
-    public copy = (): ComplexNumber => new ComplexNumber(this.re, this.im, this.type);
+    public copy(): ComplexNumber {
+        return new ComplexNumber(this.re, this.im, this.type);
+    }
 
     public static toMaxPrecisionValue: TypeOfComplex.OneArgValueComplexHandler<number> = (value: number): number => {
         const precision = this.settings.precision - this.settings.precisionCompare;
@@ -213,7 +220,9 @@ class ComplexNumber implements TypeOfComplex.ComplexInterface<number, number, un
     public static true: TypeOfComplex.NoArgComplexHandler<number, ComplexNumber> = (): ComplexNumber => new ComplexNumber(1, 0, ComplexNumber.LOGICAL);
     public static logical: TypeOfComplex.OneArgComplexHandler<number, ComplexNumber> = TypeOfComplex.logicalFactory<number, ComplexNumber>(ComplexNumber);
     public static toLogical: TypeOfComplex.OneArgComplexHandler<number, ComplexNumber> = (value: ComplexNumber): ComplexNumber => ComplexNumber.logical(value);
-    public toLogical: TypeOfComplex.NoArgComplexHandler<number, ComplexNumber> = (): ComplexNumber => ComplexNumber.logical(this);
+    public toLogical(): ComplexNumber {
+        return ComplexNumber.logical(this);
+    }
     public static and: TypeOfComplex.TwoArgComplexHandler<number, ComplexNumber> = TypeOfComplex.andFactory<number, ComplexNumber>(ComplexNumber);
     public static or: TypeOfComplex.TwoArgComplexHandler<number, ComplexNumber> = TypeOfComplex.orFactory<number, ComplexNumber>(ComplexNumber);
     public static xor: TypeOfComplex.TwoArgComplexHandler<number, ComplexNumber> = TypeOfComplex.xorFactory<number, ComplexNumber>(ComplexNumber);
@@ -241,20 +250,76 @@ class ComplexNumber implements TypeOfComplex.ComplexInterface<number, number, un
         new ComplexNumber(left.re - right.re, left.im - right.im);
     public static neg: TypeOfComplex.OneArgComplexHandler<number, ComplexNumber> = (z: ComplexNumber): ComplexNumber => new ComplexNumber(-z.re, -z.im);
 
-    public static mul: TypeOfComplex.TwoArgComplexHandler<number, ComplexNumber> = TypeOfComplex.mulFactory<number, ComplexNumber>(Math, ComplexNumber);
-    public static mulAndSumTo: TypeOfComplex.ThreeArgComplexHandler<number, ComplexNumber> = TypeOfComplex.mulAndSumToFactory<number, ComplexNumber>(Math, ComplexNumber);
-    public static rdiv: TypeOfComplex.TwoArgComplexHandler<number, ComplexNumber> = TypeOfComplex.rdivFactory<number, ComplexNumber>(Math, ComplexNumber);
-    public static ldiv: TypeOfComplex.TwoArgComplexHandler<number, ComplexNumber> = TypeOfComplex.ldivFactory<number, ComplexNumber>(Math, ComplexNumber);
+    public static mul: TypeOfComplex.TwoArgComplexHandler<number, ComplexNumber> = (left: ComplexNumber, right: ComplexNumber): ComplexNumber =>
+        left.im === 0 && right.im === 0 ? new ComplexNumber(left.re * right.re, 0) : new ComplexNumber(left.re * right.re - left.im * right.im, left.re * right.im + left.im * right.re);
+    public static mulAndSumTo: TypeOfComplex.ThreeArgComplexHandler<number, ComplexNumber> = (result: ComplexNumber, left: ComplexNumber, right: ComplexNumber): ComplexNumber => {
+        if (left.im === 0 && right.im === 0 && result.im === 0) {
+            result.re += left.re * right.re;
+        } else {
+            result.re += left.re * right.re - left.im * right.im;
+            result.im += left.re * right.im + left.im * right.re;
+        }
+        return result;
+    };
+    public static rdiv: TypeOfComplex.TwoArgComplexHandler<number, ComplexNumber> = (left: ComplexNumber, right: ComplexNumber): ComplexNumber => {
+        const lRe = left.re;
+        const lIm = left.im;
+        const rRe = right.re;
+        const rIm = right.im;
+        if (rIm === 0) {
+            if (Number.isFinite(rRe)) {
+                if (rRe === 0) {
+                    return new ComplexNumber(lRe / rRe, lIm === 0 ? 0 : lIm / rRe);
+                }
+                return new ComplexNumber(lRe / rRe, lIm / rRe);
+            }
+            if (Number.isNaN(rRe)) {
+                return new ComplexNumber(NaN, 0);
+            }
+            if (Number.isFinite(lRe) && Number.isFinite(lIm)) {
+                return new ComplexNumber(0, 0);
+            }
+            if (lIm === 0) {
+                return new ComplexNumber(NaN, 0);
+            }
+            return new ComplexNumber(NaN, lIm / rRe);
+        }
+        const denom = rRe * rRe + rIm * rIm;
+        if (Number.isFinite(denom)) {
+            if (denom === 0) {
+                return new ComplexNumber(lRe * Infinity, lIm === 0 ? 0 : lIm * Infinity);
+            }
+            return new ComplexNumber((lRe * rRe + lIm * rIm) / denom, (lIm * rRe - lRe * rIm) / denom);
+        }
+        if (Number.isNaN(denom)) {
+            if ((Number.isFinite(rRe) || Number.isNaN(rRe)) && (Number.isFinite(rIm) || Number.isNaN(rIm))) {
+                return new ComplexNumber(NaN, 0);
+            }
+            return new ComplexNumber(0, 0);
+        }
+        if (Number.isFinite(lRe) && Number.isFinite(lIm)) {
+            return new ComplexNumber(0, 0);
+        }
+        return new ComplexNumber(NaN, 0);
+    };
+    public static ldiv: TypeOfComplex.TwoArgComplexHandler<number, ComplexNumber> = (left: ComplexNumber, right: ComplexNumber): ComplexNumber => ComplexNumber.rdiv(right, left);
     public static inv: TypeOfComplex.OneArgComplexHandler<number, ComplexNumber> = TypeOfComplex.invFactory<number, ComplexNumber>(Math, ComplexNumber);
     public static power: TypeOfComplex.TwoArgComplexHandler<number, ComplexNumber> = TypeOfComplex.powerFactory<number, ComplexNumber>(Math, ComplexNumber);
     public static root: TypeOfComplex.TwoArgComplexHandler<number, ComplexNumber> = TypeOfComplex.rootFactory<number, ComplexNumber>(ComplexNumber);
-    public static absValue: TypeOfComplex.AbsoluteValueComplexHandler<number, ComplexNumber> = TypeOfComplex.absValueFactory<number, ComplexNumber>(Math);
-    public static abs2Value: TypeOfComplex.AbsoluteValueComplexHandler<number, ComplexNumber> = TypeOfComplex.abs2ValueFactory<number, ComplexNumber>(Math);
-    public static abs: TypeOfComplex.OneArgComplexHandler<number, ComplexNumber> = TypeOfComplex.absFactory<number, ComplexNumber>(Math, ComplexNumber);
-    public static abs2: TypeOfComplex.OneArgComplexHandler<number, ComplexNumber> = TypeOfComplex.abs2Factory<number, ComplexNumber>(Math, ComplexNumber);
+    public static absValue: TypeOfComplex.AbsoluteValueComplexHandler<number, ComplexNumber> = (z: ComplexNumber): number => Math.sqrt(z.re * z.re + z.im * z.im);
+    public static abs2Value: TypeOfComplex.AbsoluteValueComplexHandler<number, ComplexNumber> = (z: ComplexNumber): number => z.re * z.re + z.im * z.im;
+    public static abs: TypeOfComplex.OneArgComplexHandler<number, ComplexNumber> = (z: ComplexNumber): ComplexNumber =>
+        z.im === 0 ? new ComplexNumber(Math.abs(z.re)) : new ComplexNumber(Math.sqrt(z.re * z.re + z.im * z.im));
+    public static abs2: TypeOfComplex.OneArgComplexHandler<number, ComplexNumber> = (z: ComplexNumber): ComplexNumber => {
+        if (z.im === 0) {
+            const value = Math.abs(z.re);
+            return new ComplexNumber(value * value);
+        }
+        return new ComplexNumber(z.re * z.re + z.im * z.im);
+    };
     public static hypot: TypeOfComplex.TwoArgComplexHandler<number, ComplexNumber> = TypeOfComplex.hypotFactory<number, ComplexNumber>(ComplexNumber);
     public static arg: TypeOfComplex.OneArgComplexHandler<number, ComplexNumber> = TypeOfComplex.argFactory<number, ComplexNumber>(Math, ComplexNumber);
-    public static conj: TypeOfComplex.OneArgComplexHandler<number, ComplexNumber> = TypeOfComplex.conjFactory<number, ComplexNumber>(Math, ComplexNumber);
+    public static conj: TypeOfComplex.OneArgComplexHandler<number, ComplexNumber> = (z: ComplexNumber): ComplexNumber => new ComplexNumber(z.re, -z.im);
     public static mod: TypeOfComplex.TwoArgComplexHandler<number, ComplexNumber> = TypeOfComplex.modFactory<number, ComplexNumber>(Math, ComplexNumber);
     public static rem: TypeOfComplex.TwoArgComplexHandler<number, ComplexNumber> = TypeOfComplex.remFactory<number, ComplexNumber>(Math, ComplexNumber);
     public static fix: TypeOfComplex.OneArgComplexHandler<number, ComplexNumber> = TypeOfComplex.fixFactory<number, ComplexNumber>(Math, ComplexNumber);

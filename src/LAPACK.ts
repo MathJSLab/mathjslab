@@ -1,6 +1,7 @@
-import { type MatrixRef, type VectorRef, vectorRef } from './ArrayReference';
+import { type MatrixRef, vectorRef } from './ArrayReference';
 import { MatrixStorage } from './MatrixStorage';
 import { type ComplexType, type NumLikeType, Complex, toNumber } from './Complex';
+import { ComplexNumber } from './ComplexNumber';
 import { type ElementType, MultiArray } from './MultiArray';
 import { BLAS } from './BLAS';
 import { normalizeNumericMatrix } from './NumericalScale';
@@ -18,6 +19,60 @@ export const LAPACKConfigKeyTable: (keyof LAPACKConfig)[] = ['maxIterationFactor
 const LAPACKConfigKeySet = new Set<keyof LAPACKConfig>(LAPACKConfigKeyTable);
 const defaultSettings: Partial<LAPACKConfig> = {
     maxIterationFactor: 1e3,
+};
+
+const isPlainComplexNumber = (value: unknown): value is ComplexNumber => typeof value === 'object' && value !== null && (value as { constructor?: unknown }).constructor === ComplexNumber;
+
+const isZeroAbsNumber = (re: number, im: number): boolean => (im === 0 ? re === 0 : Math.sqrt(re * re + im * im) === 0);
+
+const isZeroCompareNumber = (mag: number): boolean => {
+    if (mag === 0) return true;
+    if (ComplexNumber.settings.precision - ComplexNumber.settings.precisionCompare === 15 && mag >= 1e-10) return false;
+    return ComplexNumber.toMaxPrecisionValue(mag) === 0;
+};
+
+let lapackDivRe = 0;
+let lapackDivIm = 0;
+
+const lapackDivUnboxed = (lRe: number, lIm: number, rRe: number, rIm: number): void => {
+    if (rIm === 0) {
+        if (Number.isFinite(rRe)) {
+            lapackDivRe = lRe / rRe;
+            lapackDivIm = rRe === 0 && lIm === 0 ? 0 : lIm / rRe;
+            return;
+        }
+        if (Number.isNaN(rRe)) {
+            lapackDivRe = NaN;
+            lapackDivIm = 0;
+            return;
+        }
+        if (Number.isFinite(lRe) && Number.isFinite(lIm)) {
+            lapackDivRe = 0;
+            lapackDivIm = 0;
+            return;
+        }
+        lapackDivRe = NaN;
+        lapackDivIm = lIm === 0 ? 0 : lIm / rRe;
+        return;
+    }
+    const denom = rRe * rRe + rIm * rIm;
+    if (Number.isFinite(denom)) {
+        if (denom === 0) {
+            lapackDivRe = lRe * Infinity;
+            lapackDivIm = lIm === 0 ? 0 : lIm * Infinity;
+            return;
+        }
+        lapackDivRe = (lRe * rRe + lIm * rIm) / denom;
+        lapackDivIm = (lIm * rRe - lRe * rIm) / denom;
+        return;
+    }
+    if (Number.isNaN(denom)) {
+        lapackDivRe = (Number.isFinite(rRe) || Number.isNaN(rRe)) && (Number.isFinite(rIm) || Number.isNaN(rIm)) ? NaN : 0;
+        lapackDivIm = 0;
+        return;
+    }
+    lapackDivRe = Number.isFinite(lRe) && Number.isFinite(lIm) ? 0 : NaN;
+    lapackDivIm = 0;
 };
 
 /**
@@ -65,10 +120,10 @@ abstract class LAPACK {
         const result = new MultiArray([rows, columns]);
         BLAS.gemm(
             Complex.one(),
-            MatrixStorage.submatrix(MultiArrayStorage.matrix(left) as MatrixRef<ComplexType>, 0, 0, rows, inner),
-            MatrixStorage.submatrix(MultiArrayStorage.matrix(right) as MatrixRef<ComplexType>, 0, 0, inner, columns),
+            MultiArrayStorage.matrix(left) as MatrixRef<ComplexType>,
+            MultiArrayStorage.matrix(right) as MatrixRef<ComplexType>,
             Complex.zero(),
-            MatrixStorage.submatrix(MultiArrayStorage.matrix(result) as MatrixRef<ComplexType>, 0, 0, rows, columns),
+            MultiArrayStorage.matrix(result) as MatrixRef<ComplexType>,
         );
         MultiArray.setType(result);
         return result;
@@ -130,21 +185,93 @@ abstract class LAPACK {
         const n = M.rows;
         if (n === 0) return true;
         if (MatrixStorage.requiredColumns(M) !== n) return false;
-        // Must be Hermitian first
         if (!LAPACK.is_hermitian(M)) return false;
         const tol = EXPECT_TOL;
-        // Local copy (we must not overwrite input)
+        if (Complex.engine === 'number') {
+            const mData = M.data;
+            const mOff = M.offset;
+            const mLd = M.leadingDimension;
+            const lRe = new Float64Array(n * n);
+            const lIm = new Float64Array(n * n);
+            let allPlain = true;
+            let allReal = true;
+            for (let j = 0; j < n; j++) {
+                const mCol = mOff + j * mLd;
+                const dCol = j * n;
+                for (let i = j; i < n; i++) {
+                    const v = mData[mCol + i];
+                    if (!isPlainComplexNumber(v)) {
+                        allPlain = false;
+                        break;
+                    }
+                    lRe[dCol + i] = v.re;
+                    lIm[dCol + i] = v.im;
+                    if (v.im !== 0) allReal = false;
+                }
+                if (!allPlain) break;
+            }
+            if (allPlain) {
+                if (allReal) {
+                    for (let k = 0; k < n; k++) {
+                        let sum = lRe[k + k * n];
+                        for (let j = 0; j < k; j++) {
+                            const lkj = lRe[k + j * n];
+                            sum -= lkj * lkj;
+                        }
+                        if (!(sum > tol)) return false;
+                        const diag = Math.sqrt(sum);
+                        lRe[k + k * n] = diag;
+                        const kCol = k * n;
+                        for (let i = k + 1; i < n; i++) {
+                            let s = lRe[kCol + i];
+                            for (let j = 0; j < k; j++) {
+                                s -= lRe[i + j * n] * lRe[k + j * n];
+                            }
+                            lRe[kCol + i] = s / diag;
+                        }
+                    }
+                    return true;
+                }
+                for (let k = 0; k < n; k++) {
+                    let sumRe = lRe[k + k * n];
+                    let sumIm = lIm[k + k * n];
+                    for (let j = 0; j < k; j++) {
+                        const r = lRe[k + j * n];
+                        const im = lIm[k + j * n];
+                        sumRe -= r * r + im * im;
+                    }
+                    if (Math.abs(sumIm) > tol) return false;
+                    if (!(sumRe > tol)) return false;
+                    const diag = Math.sqrt(sumRe);
+                    lRe[k + k * n] = diag;
+                    lIm[k + k * n] = 0;
+                    const kCol = k * n;
+                    for (let i = k + 1; i < n; i++) {
+                        let sRe = lRe[kCol + i];
+                        let sIm = lIm[kCol + i];
+                        for (let j = 0; j < k; j++) {
+                            const ar = lRe[i + j * n];
+                            const ai = lIm[i + j * n];
+                            const br = lRe[k + j * n];
+                            const bi = -lIm[k + j * n];
+                            sRe -= ar * br - ai * bi;
+                            sIm -= ar * bi + ai * br;
+                        }
+                        lRe[kCol + i] = sRe / diag;
+                        lIm[kCol + i] = sIm / diag;
+                    }
+                }
+                return true;
+            }
+        }
         const A: MatrixRef<ComplexType> = MatrixStorage.create<ComplexType>(n, n, (i, j) => Complex.copy(M.data[M.offset + i + j * M.leadingDimension]));
-        // Simple Cholesky (lower triangular)
         for (let k = 0; k < n; k++) {
             let sum = A.data[A.offset + k + k * A.leadingDimension];
             for (let j = 0; j < k; j++) {
                 const ljk = A.data[A.offset + k + j * A.leadingDimension];
                 sum = Complex.sub(sum, Complex.mul(ljk, Complex.conj(ljk))) as ComplexType;
             }
-            // Pivot must be real and positive
-            if (Math.abs(toNumber(sum.im)) > tol) return false;
-            if (toNumber(sum.re) <= tol) return false;
+            if (!(Math.abs(toNumber(sum.im)) <= tol) || !(toNumber(sum.re) > tol)) return false;
             const diag = Complex.create(Math.sqrt(toNumber(sum.re)), 0);
             A.data[A.offset + k + k * A.leadingDimension] = diag;
             for (let i = k + 1; i < n; i++) {
@@ -384,16 +511,19 @@ abstract class LAPACK {
      * @param M
      */
     public static readonly triu_inplace = (M: MultiArray): void => {
-        /* Number of pages = product of the dimensions above the second one. */
+        const m = M.dimension[0];
+        const n = M.dimension[1];
         const pageCount = M.dimension.length > 2 ? M.dimension.slice(2).reduce((p, c) => p * c, 1) : 1;
-        /* number of lines per page */
-        const pageStride = M.dimension[0];
+        const pageSize = m * n;
+        const data = M.array;
+        const isNumber = Complex.engine === 'number';
         for (let p = 0; p < pageCount; p++) {
-            const pageStart = p * pageStride;
-            for (let i = 0; i < M.dimension[0]; i++) {
-                const row = MultiArrayStorage.row(M, pageStart + i);
-                for (let j = 0; j < Math.min(i, M.dimension[1]); j++) {
-                    row.data[row.offset + j * row.increment] = Complex.zero();
+            const pageBase = p * pageSize;
+            const jMax = Math.min(m, n);
+            for (let j = 0; j < jMax; j++) {
+                const colBase = pageBase + j * m;
+                for (let i = j + 1; i < m; i++) {
+                    data[colBase + i] = isNumber ? new ComplexNumber(0, 0) : Complex.zero();
                 }
             }
         }
@@ -405,16 +535,19 @@ abstract class LAPACK {
      * @param M
      */
     public static readonly tril_inplace = (M: MultiArray): void => {
-        /* Number of pages = product of the dimensions above the second one. */
+        const m = M.dimension[0];
+        const n = M.dimension[1];
         const pageCount = M.dimension.length > 2 ? M.dimension.slice(2).reduce((p, c) => p * c, 1) : 1;
-        /* number of lines per page */
-        const pageStride = M.dimension[0];
+        const pageSize = m * n;
+        const data = M.array;
+        const isNumber = Complex.engine === 'number';
         for (let p = 0; p < pageCount; p++) {
-            const pageStart = p * pageStride;
-            for (let i = 0; i < M.dimension[0]; i++) {
-                const row = MultiArrayStorage.row(M, pageStart + i);
-                for (let j = i + 1; j < M.dimension[1]; j++) {
-                    row.data[row.offset + j * row.increment] = Complex.zero();
+            const pageBase = p * pageSize;
+            for (let j = 1; j < n; j++) {
+                const colBase = pageBase + j * m;
+                const iEnd = Math.min(j, m);
+                for (let i = 0; i < iEnd; i++) {
+                    data[colBase + i] = isNumber ? new ComplexNumber(0, 0) : Complex.zero();
                 }
             }
         }
@@ -431,21 +564,105 @@ abstract class LAPACK {
      */
     public static readonly trsm_left_upper_block = (A: MatrixRef<ComplexType>, k: number, kb: number): void => {
         const n = MatrixStorage.requiredColumns(A);
-        // For each column of the right block
+        const data = A.data;
+        const off = A.offset;
+        const ld = A.leadingDimension;
+        if (Complex.engine === 'number' && k + kb < n && kb > 0) {
+            const uRe = new Float64Array(kb * kb);
+            const uIm = new Float64Array(kb * kb);
+            let uPlain = true;
+            let uReal = true;
+            for (let p = 0; p < kb; p++) {
+                const uCol = off + k + (k + p) * ld;
+                for (let i = 0; i <= p; i++) {
+                    const uv = data[uCol + i];
+                    if (!isPlainComplexNumber(uv)) {
+                        uPlain = false;
+                        break;
+                    }
+                    uRe[i * kb + p] = uv.re;
+                    uIm[i * kb + p] = uv.im;
+                    if (uv.im !== 0) uReal = false;
+                }
+                if (!uPlain) break;
+            }
+            if (uPlain) {
+                const xRe = new Float64Array(kb);
+                const xIm = new Float64Array(kb);
+                for (let col = k + kb; col < n; col++) {
+                    const colBase = off + k + col * ld;
+                    let colPlain = true;
+                    let colReal = true;
+                    for (let i = 0; i < kb; i++) {
+                        const xv = data[colBase + i];
+                        if (!isPlainComplexNumber(xv)) {
+                            colPlain = false;
+                            break;
+                        }
+                        xRe[i] = xv.re;
+                        xIm[i] = xv.im;
+                        if (xv.im !== 0) colReal = false;
+                    }
+                    if (!colPlain) {
+                        for (let i = kb - 1; i >= 0; i--) {
+                            const row = k + i;
+                            let acc = data[off + row + col * ld];
+                            for (let p = i + 1; p < kb; p++) {
+                                acc = Complex.sub(acc, Complex.mul(data[off + row + (k + p) * ld], data[off + (k + p) + col * ld]));
+                            }
+                            data[off + row + col * ld] = Complex.rdiv(acc, data[off + row + (k + i) * ld]);
+                        }
+                        continue;
+                    }
+                    if (uReal && colReal) {
+                        for (let i = kb - 1; i >= 0; i--) {
+                            const rowBase = i * kb;
+                            let acc = xRe[i];
+                            for (let p = i + 1; p < kb; p++) {
+                                acc -= uRe[rowBase + p] * xRe[p];
+                            }
+                            lapackDivUnboxed(acc, xIm[i], uRe[rowBase + i], 0);
+                            xRe[i] = lapackDivRe;
+                            xIm[i] = lapackDivIm;
+                            data[colBase + i] = new ComplexNumber(lapackDivRe, lapackDivIm);
+                        }
+                    } else {
+                        for (let i = kb - 1; i >= 0; i--) {
+                            const rowBase = i * kb;
+                            let aRe = xRe[i];
+                            let aIm = xIm[i];
+                            for (let p = i + 1; p < kb; p++) {
+                                const ur = uRe[rowBase + p];
+                                const ui = uIm[rowBase + p];
+                                const xr = xRe[p];
+                                const xi = xIm[p];
+                                if (ui === 0 && xi === 0) {
+                                    aRe -= ur * xr;
+                                    aIm -= 0;
+                                } else {
+                                    aRe -= ur * xr - ui * xi;
+                                    aIm -= ur * xi + ui * xr;
+                                }
+                            }
+                            lapackDivUnboxed(aRe, aIm, uRe[rowBase + i], uIm[rowBase + i]);
+                            xRe[i] = lapackDivRe;
+                            xIm[i] = lapackDivIm;
+                            data[colBase + i] = new ComplexNumber(lapackDivRe, lapackDivIm);
+                        }
+                    }
+                }
+                return;
+            }
+        }
         for (let col = k + kb; col < n; col++) {
-            // Solve U * x = b, where U is k..k+kb-1
+            const colOff = off + col * ld;
             for (let i = kb - 1; i >= 0; i--) {
                 const row = k + i;
-                // b = A[row, col] - sum_{p=i+1..kb-1} U[i,p]*x[p]
-                let acc = A.data[A.offset + row + col * A.leadingDimension] as ComplexType;
+                let acc = data[colOff + row];
                 for (let p = i + 1; p < kb; p++) {
-                    const Up = A.data[A.offset + row + (k + p) * A.leadingDimension] as ComplexType; // U[i,p]
-                    const xp = A.data[A.offset + (k + p) + col * A.leadingDimension] as ComplexType; // x[p]
-                    acc = Complex.sub(acc, Complex.mul(Up, xp));
+                    acc = Complex.sub(acc, Complex.mul(data[off + row + (k + p) * ld], data[colOff + k + p]));
                 }
-                // divide by diag U[i,i]
-                const diag = A.data[A.offset + row + (k + i) * A.leadingDimension] as ComplexType; // U[i,i]
-                A.data[A.offset + row + col * A.leadingDimension] = Complex.rdiv(acc, diag);
+                data[colOff + row] = Complex.rdiv(acc, data[off + row + (k + i) * ld]);
             }
         }
     };
@@ -672,28 +889,94 @@ abstract class LAPACK {
      * @param colStart Column index (first column to update; usually k+1 or 0).
      */
     public static readonly larf_left = (A: MultiArray, v: ComplexType[], tau: ComplexType, rowStart: number, colStart: number): void => {
-        // quick return if tau == 0
-        if (Complex.realIsZero(Complex.abs(tau))) return;
+        const m = A.dimension[0];
+        const n = A.dimension[1];
         const vLen = v.length;
-        // apply H = I - tau * v * vᴴ to columns j = rowStart+1 .. A.dimension[1]-1 only
-        for (let j = colStart; j < A.dimension[1]; j++) {
-            // sum = vᴴ * A[rowStart:rowStart+colLen-1, j]
+        const aArr = A.array as ComplexType[];
+        if (Complex.engine === 'number' && isPlainComplexNumber(tau)) {
+            const tRe = tau.re;
+            const tIm = tau.im;
+            if (isZeroAbsNumber(tRe, tIm)) return;
+            const vRe = new Float64Array(vLen);
+            const vIm = new Float64Array(vLen);
+            let vPlain = true;
+            let vReal = true;
+            for (let i = 0; i < vLen; i++) {
+                const vi = v[i];
+                if (!isPlainComplexNumber(vi)) {
+                    vPlain = false;
+                    break;
+                }
+                vRe[i] = vi.re;
+                vIm[i] = vi.im;
+                if (vi.im !== 0) vReal = false;
+            }
+            if (vPlain) {
+                for (let j = colStart; j < n; j++) {
+                    const colBase = rowStart + j * m;
+                    let sRe = 0;
+                    let sIm = 0;
+                    let colPlain = true;
+                    let colReal = true;
+                    for (let i = 0; i < vLen; i++) {
+                        const aij = aArr[colBase + i];
+                        if (!isPlainComplexNumber(aij)) {
+                            colPlain = false;
+                            break;
+                        }
+                        const ar = aij.re;
+                        const ai = aij.im;
+                        if (ai !== 0) colReal = false;
+                        const vr = vRe[i];
+                        const vi = -vIm[i];
+                        if (vi === 0 && ai === 0 && sIm === 0) {
+                            sRe += vr * ar;
+                        } else {
+                            sRe += vr * ar - vi * ai;
+                            sIm += vr * ai + vi * ar;
+                        }
+                    }
+                    if (!colPlain) {
+                        let sum = Complex.zero();
+                        for (let i = 0; i < vLen; i++) Complex.mulAndSumTo(sum, Complex.conj(v[i]), aArr[colBase + i]);
+                        sum = Complex.mul(tau, sum);
+                        if (Complex.realIsZero(Complex.abs(sum))) continue;
+                        for (let i = 0; i < vLen; i++) aArr[colBase + i] = Complex.sub(aArr[colBase + i], Complex.mul(v[i], sum));
+                        continue;
+                    }
+                    const tsRe = tIm === 0 && sIm === 0 ? tRe * sRe : tRe * sRe - tIm * sIm;
+                    const tsIm = tIm === 0 && sIm === 0 ? 0 : tRe * sIm + tIm * sRe;
+                    if (isZeroAbsNumber(tsRe, tsIm)) continue;
+                    if (vReal && colReal && tsIm === 0) {
+                        for (let i = 0; i < vLen; i++) {
+                            const cell = aArr[colBase + i] as ComplexNumber;
+                            aArr[colBase + i] = new ComplexNumber(cell.re - vRe[i] * tsRe, cell.im - 0);
+                        }
+                    } else {
+                        for (let i = 0; i < vLen; i++) {
+                            const cell = aArr[colBase + i] as ComplexNumber;
+                            const vr = vRe[i];
+                            const vi = vIm[i];
+                            const pRe = vi === 0 && tsIm === 0 ? vr * tsRe : vr * tsRe - vi * tsIm;
+                            const pIm = vi === 0 && tsIm === 0 ? 0 : vr * tsIm + vi * tsRe;
+                            aArr[colBase + i] = new ComplexNumber(cell.re - pRe, cell.im - pIm);
+                        }
+                    }
+                }
+                return;
+            }
+        }
+        if (Complex.realIsZero(Complex.abs(tau))) return;
+        for (let j = colStart; j < n; j++) {
+            const colBase = rowStart + j * m;
             let sum = Complex.zero();
             for (let i = 0; i < vLen; i++) {
-                Complex.mulAndSumTo(sum, Complex.conj(v[i]), A.array[MultiArrayStorage.rowColumnIndex(A.dimension, rowStart + i, j)] as ComplexType);
+                Complex.mulAndSumTo(sum, Complex.conj(v[i]), aArr[colBase + i]);
             }
-            // sum = tau * sum
             sum = Complex.mul(tau, sum);
-            // no update needed for this column
-            if (Complex.realIsZero(Complex.abs(sum))) {
-                continue;
-            }
-            // A[rowStart+i, j] -= v[i] * sum
+            if (Complex.realIsZero(Complex.abs(sum))) continue;
             for (let i = 0; i < vLen; i++) {
-                A.array[MultiArrayStorage.rowColumnIndex(A.dimension, rowStart + i, j)] = Complex.sub(
-                    A.array[MultiArrayStorage.rowColumnIndex(A.dimension, rowStart + i, j)] as ComplexType,
-                    Complex.mul(v[i], sum),
-                );
+                aArr[colBase + i] = Complex.sub(aArr[colBase + i], Complex.mul(v[i], sum));
             }
         }
     };
@@ -726,66 +1009,190 @@ abstract class LAPACK {
      * @param j0 Starting column index in C
      */
     public static readonly larf = (side: 'L' | 'R', C: MultiArray, v: ComplexType[], tau: ComplexType, i0: number, j0: number): void => {
-        // If tau == 0, H = I → nothing to do
-        if (Complex.realIsZero(Complex.abs(tau))) return;
         const m = C.dimension[0];
         const n = C.dimension[1];
         const len = v.length;
-        if (side === 'L') {
-            /*
-             * LEFT:
-             *   C := (I - tau * v * vᴴ) * C
-             *
-             * Algorithm:
-             *   w := vᴴ * C
-             *   C := C - tau * v * w
-             */
-            const w: ComplexType[] = new Array(n - j0).fill(Complex.zero());
-            // w[j] = sum_i conj(v[i]) * C[i0+i][j0+j]
-            for (let j = 0; j < n - j0; j++) {
-                let acc = Complex.zero();
-                for (let i = 0; i < len; i++) {
-                    const cij = C.array[MultiArrayStorage.rowColumnIndex(C.dimension, i0 + i, j0 + j)] as ComplexType;
-                    Complex.mulAndSumTo(acc, Complex.conj(v[i]), cij);
-                }
-                w[j] = acc;
-            }
-            // C[i,j] -= tau * v[i] * w[j]
+        const cArr = C.array as ComplexType[];
+
+        if (Complex.engine === 'number' && isPlainComplexNumber(tau)) {
+            const tRe = tau.re;
+            const tIm = tau.im;
+            if (isZeroAbsNumber(tRe, tIm)) return;
+            const vRe = new Float64Array(len);
+            const vIm = new Float64Array(len);
+            let vPlain = true;
+            let vReal = true;
             for (let i = 0; i < len; i++) {
                 const vi = v[i];
-                const Ci = MultiArrayStorage.row(C, i0 + i);
-                for (let j = 0; j < n - j0; j++) {
-                    Ci.data[Ci.offset + (j0 + j) * Ci.increment] = Complex.sub(Ci.data[Ci.offset + (j0 + j) * Ci.increment] as ComplexType, Complex.mul(tau, Complex.mul(vi, w[j])));
+                if (!isPlainComplexNumber(vi)) {
+                    vPlain = false;
+                    break;
+                }
+                vRe[i] = vi.re;
+                vIm[i] = vi.im;
+                if (vi.im !== 0) vReal = false;
+            }
+            if (vPlain) {
+                if (side === 'L') {
+                    const cols = n - j0;
+                    for (let j = 0; j < cols; j++) {
+                        const colBase = i0 + (j0 + j) * m;
+                        let wRe = 0;
+                        let wIm = 0;
+                        let colPlain = true;
+                        let colReal = true;
+                        for (let i = 0; i < len; i++) {
+                            const cij = cArr[colBase + i];
+                            if (!isPlainComplexNumber(cij)) {
+                                colPlain = false;
+                                break;
+                            }
+                            const cr = cij.re;
+                            const ci = cij.im;
+                            if (ci !== 0) colReal = false;
+                            const vr = vRe[i];
+                            const vi = -vIm[i];
+                            if (vi === 0 && ci === 0 && wIm === 0) {
+                                wRe += vr * cr;
+                            } else {
+                                wRe += vr * cr - vi * ci;
+                                wIm += vr * ci + vi * cr;
+                            }
+                        }
+                        if (!colPlain) {
+                            const acc = Complex.zero();
+                            for (let i = 0; i < len; i++) Complex.mulAndSumTo(acc, Complex.conj(v[i]), cArr[colBase + i]);
+                            for (let i = 0; i < len; i++) cArr[colBase + i] = Complex.sub(cArr[colBase + i], Complex.mul(tau, Complex.mul(v[i], acc)));
+                            continue;
+                        }
+                        if (vReal && colReal && tIm === 0 && wIm === 0) {
+                            const tw = tRe * wRe;
+                            for (let i = 0; i < len; i++) {
+                                const cell = cArr[colBase + i] as ComplexNumber;
+                                cArr[colBase + i] = new ComplexNumber(cell.re - vRe[i] * tw, cell.im - 0);
+                            }
+                        } else {
+                            for (let i = 0; i < len; i++) {
+                                const cell = cArr[colBase + i] as ComplexNumber;
+                                const vr = vRe[i];
+                                const vi = vIm[i];
+                                const pRe = vi === 0 && wIm === 0 ? vr * wRe : vr * wRe - vi * wIm;
+                                const pIm = vi === 0 && wIm === 0 ? 0 : vr * wIm + vi * wRe;
+                                const dRe = tIm === 0 && pIm === 0 ? tRe * pRe : tRe * pRe - tIm * pIm;
+                                const dIm = tIm === 0 && pIm === 0 ? 0 : tRe * pIm + tIm * pRe;
+                                cArr[colBase + i] = new ComplexNumber(cell.re - dRe, cell.im - dIm);
+                            }
+                        }
+                    }
+                    return;
+                }
+                const rows = m - i0;
+                const wRe = new Float64Array(rows);
+                const wIm = new Float64Array(rows);
+                let allPlain = true;
+                let wReal = true;
+                for (let j = 0; j < len; j++) {
+                    const colBase = i0 + (j0 + j) * m;
+                    const vr = vRe[j];
+                    const vi = -vIm[j];
+                    if (vi === 0 && wReal) {
+                        for (let i = 0; i < rows; i++) {
+                            const cij = cArr[colBase + i];
+                            if (!isPlainComplexNumber(cij)) {
+                                allPlain = false;
+                                break;
+                            }
+                            if (cij.im === 0) {
+                                wRe[i] += cij.re * vr;
+                            } else {
+                                wRe[i] += cij.re * vr - cij.im * vi;
+                                wIm[i] += cij.re * vi + cij.im * vr;
+                                if (wIm[i] !== 0) wReal = false;
+                            }
+                        }
+                    } else {
+                        for (let i = 0; i < rows; i++) {
+                            const cij = cArr[colBase + i];
+                            if (!isPlainComplexNumber(cij)) {
+                                allPlain = false;
+                                break;
+                            }
+                            if (cij.im === 0 && vi === 0 && wIm[i] === 0) {
+                                wRe[i] += cij.re * vr;
+                            } else {
+                                wRe[i] += cij.re * vr - cij.im * vi;
+                                wIm[i] += cij.re * vi + cij.im * vr;
+                                if (wIm[i] !== 0) wReal = false;
+                            }
+                        }
+                    }
+                    if (!allPlain) break;
+                }
+                if (allPlain) {
+                    if (vReal && wReal && tIm === 0) {
+                        for (let j = 0; j < len; j++) {
+                            const colBase = i0 + (j0 + j) * m;
+                            const tv = tRe * vRe[j];
+                            for (let i = 0; i < rows; i++) {
+                                const wr = wRe[i];
+                                if (wr === 0) continue;
+                                const cell = cArr[colBase + i] as ComplexNumber;
+                                cArr[colBase + i] = new ComplexNumber(cell.re - wr * tv, cell.im - 0);
+                            }
+                        }
+                    } else {
+                        for (let j = 0; j < len; j++) {
+                            const colBase = i0 + (j0 + j) * m;
+                            const vr = vRe[j];
+                            const vi = vIm[j];
+                            for (let i = 0; i < rows; i++) {
+                                const wr = wRe[i];
+                                const wi = wIm[i];
+                                if (isZeroAbsNumber(wr, wi)) continue;
+                                const pRe = wi === 0 && vi === 0 ? wr * vr : wr * vr - wi * vi;
+                                const pIm = wi === 0 && vi === 0 ? 0 : wr * vi + wi * vr;
+                                const dRe = tIm === 0 && pIm === 0 ? tRe * pRe : tRe * pRe - tIm * pIm;
+                                const dIm = tIm === 0 && pIm === 0 ? 0 : tRe * pIm + tIm * pRe;
+                                const cell = cArr[colBase + i] as ComplexNumber;
+                                cArr[colBase + i] = new ComplexNumber(cell.re - dRe, cell.im - dIm);
+                            }
+                        }
+                    }
+                    return;
+                }
+            }
+        }
+
+        if (Complex.realIsZero(Complex.abs(tau))) return;
+        if (side === 'L') {
+            for (let j = 0; j < n - j0; j++) {
+                const colBase = i0 + (j0 + j) * m;
+                const acc = Complex.zero();
+                for (let i = 0; i < len; i++) {
+                    Complex.mulAndSumTo(acc, Complex.conj(v[i]), cArr[colBase + i]);
+                }
+                for (let i = 0; i < len; i++) {
+                    cArr[colBase + i] = Complex.sub(cArr[colBase + i], Complex.mul(tau, Complex.mul(v[i], acc)));
                 }
             }
         } else {
-            /*
-             * RIGHT:
-             *   C := C * (I - tau * v * vᴴ)
-             *
-             * Algorithm:
-             *   w := C * v
-             *   C := C - tau * w * vᴴ
-             */
             const rows = m - i0;
-            const len = v.length;
-            // w = C * vᴴ
             const w: ComplexType[] = new Array(rows);
-            for (let i = 0; i < rows; i++) {
-                let acc = Complex.zero();
-                const Ci = MultiArrayStorage.row(C, i0 + i);
-                for (let j = 0; j < len; j++) {
-                    Complex.mulAndSumTo(acc, Ci.data[Ci.offset + (j0 + j) * Ci.increment] as ComplexType, Complex.conj(v[j]));
+            for (let i = 0; i < rows; i++) w[i] = Complex.zero();
+            for (let j = 0; j < len; j++) {
+                const colBase = i0 + (j0 + j) * m;
+                const vjConj = Complex.conj(v[j]);
+                for (let i = 0; i < rows; i++) {
+                    Complex.mulAndSumTo(w[i], cArr[colBase + i], vjConj);
                 }
-                w[i] = acc;
             }
-            // C -= tau * w * v
-            for (let i = 0; i < rows; i++) {
-                const wi = w[i];
-                if (Complex.realIsZero(Complex.abs(wi))) continue;
-                const Ci = MultiArrayStorage.row(C, i0 + i);
-                for (let j = 0; j < len; j++) {
-                    Ci.data[Ci.offset + (j0 + j) * Ci.increment] = Complex.sub(Ci.data[Ci.offset + (j0 + j) * Ci.increment] as ComplexType, Complex.mul(tau, Complex.mul(wi, v[j])));
+            for (let j = 0; j < len; j++) {
+                const colBase = i0 + (j0 + j) * m;
+                const vj = v[j];
+                for (let i = 0; i < rows; i++) {
+                    const wi = w[i];
+                    if (Complex.realIsZero(Complex.abs(wi))) continue;
+                    cArr[colBase + i] = Complex.sub(cArr[colBase + i], Complex.mul(tau, Complex.mul(wi, vj)));
                 }
             }
         }
@@ -803,31 +1210,26 @@ abstract class LAPACK {
      * @param colStart Start column for application (usually k..n-1)
      */
     public static readonly larf_right_adjoint = (A: MultiArray, v: ComplexType[], tau: ComplexType, rowStart: number, colStart: number): void => {
-        // Quick return
         if (Complex.realIsZero(Complex.abs(tau))) return;
-
         const m = A.dimension[0];
+        const rows = m - rowStart;
         const n = v.length;
-
-        // Compute w = A * v
-        const w: ComplexType[] = new Array(m - rowStart).fill(Complex.zero());
-        for (let i = rowStart; i < m; i++) {
-            let sum = Complex.zero();
-            for (let j = 0; j < n; j++) {
-                sum = Complex.add(sum, Complex.mul(A.array[MultiArrayStorage.rowColumnIndex(A.dimension, i, colStart + j)] as ComplexType, v[j]));
+        const aArr = A.array as ComplexType[];
+        const w: ComplexType[] = new Array(rows);
+        for (let i = 0; i < rows; i++) w[i] = Complex.zero();
+        for (let j = 0; j < n; j++) {
+            const colBase = rowStart + (colStart + j) * m;
+            const vj = v[j];
+            for (let i = 0; i < rows; i++) {
+                w[i] = Complex.add(w[i], Complex.mul(aArr[colBase + i], vj));
             }
-            w[i - rowStart] = sum;
         }
-
-        // Apply rank-1 update: A[i,j] -= conj(tau) * w[i] * conj(v[j])
         const tauConj = Complex.conj(tau);
-        for (let i = rowStart; i < m; i++) {
-            for (let j = 0; j < n; j++) {
-                const delta = Complex.mul(tauConj, Complex.mul(w[i - rowStart], Complex.conj(v[j])));
-                A.array[MultiArrayStorage.rowColumnIndex(A.dimension, i, colStart + j)] = Complex.sub(
-                    A.array[MultiArrayStorage.rowColumnIndex(A.dimension, i, colStart + j)] as ComplexType,
-                    delta,
-                );
+        for (let j = 0; j < n; j++) {
+            const colBase = rowStart + (colStart + j) * m;
+            const vjConj = Complex.conj(v[j]);
+            for (let i = 0; i < rows; i++) {
+                aArr[colBase + i] = Complex.sub(aArr[colBase + i], Complex.mul(tauConj, Complex.mul(w[i], vjConj)));
             }
         }
     };
@@ -1409,18 +1811,53 @@ abstract class LAPACK {
      * @param infoObj { info: number } (LAPACK-style 1-based info)
      */
     public static readonly getf2 = (A: MatrixRef<ComplexType>, k: number, panelWidth: number, piv: number[], swapsObj?: { swaps: number }, infoObj?: { info: number }): void => {
-        const dim = [A.rows, MatrixStorage.requiredColumns(A)];
-        const [m, n] = dim;
+        const m = A.rows;
+        const n = MatrixStorage.requiredColumns(A);
         const end = Math.min(k + panelWidth, Math.min(m, n));
+        const data = A.data;
+        const off = A.offset;
+        const ld = A.leadingDimension;
+        const isNumber = Complex.engine === 'number';
+
         for (let i = k; i < end; i++) {
+            const colI = off + i * ld;
             // 1) find pivot in column i (rows i..m-1)
             let maxIdx = i;
-            let maxVal = Complex.abs(A.data[A.offset + i + i * A.leadingDimension] as ComplexType);
-            for (let r = i + 1; r < m; r++) {
-                const val = Complex.abs(A.data[A.offset + r + i * A.leadingDimension] as ComplexType);
-                if (Complex.toBoolean(Complex.gt(val, maxVal))) {
-                    maxVal = val;
-                    maxIdx = r;
+            if (isNumber && isPlainComplexNumber(data[colI + i])) {
+                const first = data[colI + i] as ComplexNumber;
+                let maxVal = ComplexNumber.toMaxPrecisionValue(first.im === 0 ? Math.abs(first.re) : Math.sqrt(first.re * first.re + first.im * first.im));
+                let allPlain = true;
+                for (let r = i + 1; r < m; r++) {
+                    const cell = data[colI + r];
+                    if (!isPlainComplexNumber(cell)) {
+                        allPlain = false;
+                        break;
+                    }
+                    const mag = ComplexNumber.toMaxPrecisionValue(cell.im === 0 ? Math.abs(cell.re) : Math.sqrt(cell.re * cell.re + cell.im * cell.im));
+                    if (mag > maxVal) {
+                        maxVal = mag;
+                        maxIdx = r;
+                    }
+                }
+                if (!allPlain) {
+                    maxIdx = i;
+                    let gMax = Complex.abs(data[colI + i]);
+                    for (let r = i + 1; r < m; r++) {
+                        const val = Complex.abs(data[colI + r]);
+                        if (Complex.toBoolean(Complex.gt(val, gMax))) {
+                            gMax = val;
+                            maxIdx = r;
+                        }
+                    }
+                }
+            } else {
+                let maxVal = Complex.abs(data[colI + i]);
+                for (let r = i + 1; r < m; r++) {
+                    const val = Complex.abs(data[colI + r]);
+                    if (Complex.toBoolean(Complex.gt(val, maxVal))) {
+                        maxVal = val;
+                        maxIdx = r;
+                    }
                 }
             }
             piv[i] = maxIdx;
@@ -1430,24 +1867,101 @@ abstract class LAPACK {
                 if (typeof swapsObj !== 'undefined') swapsObj.swaps++;
             }
             // 3) check singularity. If pivot is zero, skip multipliers
-            const pivot = A.data[A.offset + i + i * A.leadingDimension] as ComplexType;
-            if (Complex.toBoolean(Complex.eq(Complex.abs(pivot), Complex.zero()))) {
-                if (typeof infoObj !== 'undefined') if (infoObj.info === 0) infoObj.info = i + 1; // LAPACK-style info (1-based)
-                continue;
+            const pivot = data[colI + i];
+            if (isNumber && isPlainComplexNumber(pivot)) {
+                const pRe = pivot.re;
+                const pIm = pivot.im;
+                const pMag = pIm === 0 ? Math.abs(pRe) : Math.sqrt(pRe * pRe + pIm * pIm);
+                if (isZeroCompareNumber(pMag)) {
+                    if (typeof infoObj !== 'undefined' && infoObj.info === 0) infoObj.info = i + 1;
+                    continue;
+                }
+                // 4) compute multipliers and store in column i below diagonal
+                const rowsBelow = m - (i + 1);
+                const lRe = new Float64Array(rowsBelow);
+                const lIm = new Float64Array(rowsBelow);
+                const lZero = new Uint8Array(rowsBelow);
+                let lPlain = true;
+                let lReal = true;
+                for (let r = i + 1; r < m; r++) {
+                    const cell = data[colI + r];
+                    if (!isPlainComplexNumber(cell)) {
+                        lPlain = false;
+                        data[colI + r] = Complex.rdiv(cell, pivot);
+                        continue;
+                    }
+                    lapackDivUnboxed(cell.re, cell.im, pRe, pIm);
+                    const mr = lapackDivRe;
+                    const mi = lapackDivIm;
+                    data[colI + r] = new ComplexNumber(mr, mi);
+                    const idx = r - i - 1;
+                    lRe[idx] = mr;
+                    lIm[idx] = mi;
+                    if (mi !== 0) lReal = false;
+                    const mMag = mi === 0 ? Math.abs(mr) : Math.sqrt(mr * mr + mi * mi);
+                    if (isZeroCompareNumber(mMag)) lZero[idx] = 1;
+                }
+                // 5) column-major rank-1 update on trailing submatrix A[i+1:m-1, i+1:n-1]
+                if (lPlain) {
+                    for (let c = i + 1; c < n; c++) {
+                        const colC = off + c * ld;
+                        const aic = data[colC + i];
+                        if (!isPlainComplexNumber(aic)) {
+                            for (let r = i + 1; r < m; r++) {
+                                if (lZero[r - i - 1]) continue;
+                                data[colC + r] = Complex.sub(data[colC + r], Complex.mul(data[colI + r], aic));
+                            }
+                            continue;
+                        }
+                        const uRe = aic.re;
+                        const uIm = aic.im;
+                        if (lReal && uIm === 0) {
+                            for (let r = i + 1, idx = 0; r < m; r++, idx++) {
+                                if (lZero[idx]) continue;
+                                const cell = data[colC + r];
+                                if (isPlainComplexNumber(cell)) {
+                                    data[colC + r] = new ComplexNumber(cell.re - lRe[idx] * uRe, cell.im - 0);
+                                } else {
+                                    data[colC + r] = Complex.sub(cell, new ComplexNumber(lRe[idx] * uRe, 0));
+                                }
+                            }
+                        } else {
+                            for (let r = i + 1, idx = 0; r < m; r++, idx++) {
+                                if (lZero[idx]) continue;
+                                const lr = lRe[idx];
+                                const li = lIm[idx];
+                                const dRe = li === 0 && uIm === 0 ? lr * uRe : lr * uRe - li * uIm;
+                                const dIm = li === 0 && uIm === 0 ? 0 : lr * uIm + li * uRe;
+                                const cell = data[colC + r];
+                                if (isPlainComplexNumber(cell)) {
+                                    data[colC + r] = new ComplexNumber(cell.re - dRe, cell.im - dIm);
+                                } else {
+                                    data[colC + r] = Complex.sub(cell, new ComplexNumber(dRe, dIm));
+                                }
+                            }
+                        }
+                    }
+                    continue;
+                }
+            } else {
+                if (Complex.toBoolean(Complex.eq(Complex.abs(pivot), Complex.zero()))) {
+                    if (typeof infoObj !== 'undefined' && infoObj.info === 0) infoObj.info = i + 1;
+                    continue;
+                }
+                for (let r = i + 1; r < m; r++) {
+                    data[colI + r] = Complex.rdiv(data[colI + r], pivot);
+                }
             }
-            // 4) compute multipliers and store in column i below diagonal
+            const nonZeroRows: number[] = [];
             for (let r = i + 1; r < m; r++) {
-                A.data[A.offset + r + i * A.leadingDimension] = Complex.rdiv(A.data[A.offset + r + i * A.leadingDimension] as ComplexType, pivot);
+                if (!Complex.toBoolean(Complex.eq(Complex.abs(data[colI + r]), Complex.zero()))) nonZeroRows.push(r);
             }
-            // 5) rank-1 update on trailing submatrix A[i+1:m-1, i+1:n-1] (columns i+1..n-1)
-            for (let r = i + 1; r < m; r++) {
-                const lir = A.data[A.offset + r + i * A.leadingDimension] as ComplexType; // multiplier L(r,i)
-                if (Complex.toBoolean(Complex.eq(Complex.abs(lir), Complex.zero()))) continue;
-                const rowR = MatrixStorage.row(A, r) as VectorRef<ComplexType>;
-                const rowI = MatrixStorage.row(A, i) as VectorRef<ComplexType>;
-                for (let c = i + 1; c < n; c++) {
-                    // A[r][c] -= L(r,i) * A[i][c]
-                    rowR.data[rowR.offset + c * rowR.increment] = Complex.sub(rowR.data[rowR.offset + c * rowR.increment], Complex.mul(lir, rowI.data[rowI.offset + c * rowI.increment]));
+            for (let c = i + 1; c < n; c++) {
+                const colC = off + c * ld;
+                const aic = data[colC + i];
+                for (let idx = 0; idx < nonZeroRows.length; idx++) {
+                    const r = nonZeroRows[idx];
+                    data[colC + r] = Complex.sub(data[colC + r], Complex.mul(data[colI + r], aic));
                 }
             }
         }
@@ -1556,30 +2070,127 @@ abstract class LAPACK {
         const n = MatrixStorage.requiredColumns(A);
         const rowA22 = k + kb;
         const colA22 = k + kb;
-        const rowsL = m - (k + kb);
-        const colsU = n - (k + kb);
-        if (rowsL <= 0 || colsU <= 0) return;
-        const K = kb; // inner dimension
-        // Basic blocking on i/j; inner sum loops over p in [0..K-1]
-        const bs = blockSizeInner;
-        for (let ii = 0; ii < rowsL; ii += bs) {
-            const iend = Math.min(ii + bs, rowsL);
-            for (let jj = 0; jj < colsU; jj += bs) {
-                const jend = Math.min(jj + bs, colsU);
-                // compute block (ii:iend-1 , jj:jend-1)
-                for (let i = ii; i < iend; i++) {
-                    const physRow = rowA22 + i;
-                    const rowPhys = MatrixStorage.row(A, physRow);
-                    for (let j = jj; j < jend; j++) {
-                        // compute sum_{p=0..K-1} A21[i,p] * A12[p,j]
-                        let sum = Complex.zero();
-                        for (let p = 0; p < K; p++) {
-                            const a21 = A.data[A.offset + (rowA22 + i) + (k + p) * A.leadingDimension] as ComplexType; // A21[i,p]
-                            const a12 = A.data[A.offset + (k + p) + (colA22 + j) * A.leadingDimension] as ComplexType; // A12[p,j]
-                            sum = Complex.add(sum, Complex.mul(a21, a12));
+        const rowsL = m - rowA22;
+        const colsU = n - colA22;
+        if (rowsL <= 0 || colsU <= 0 || kb <= 0) return;
+
+        const data = A.data;
+        const off = A.offset;
+        const ld = A.leadingDimension;
+
+        if (Complex.engine === 'number') {
+            const a21Re = new Float64Array(rowsL * kb);
+            const a21Im = new Float64Array(rowsL * kb);
+            let a21Plain = true;
+            let a21Real = true;
+            for (let p = 0; p < kb; p++) {
+                const col = off + rowA22 + (k + p) * ld;
+                const dstBase = p * rowsL;
+                for (let i = 0; i < rowsL; i++) {
+                    const av = data[col + i];
+                    if (!isPlainComplexNumber(av)) {
+                        a21Plain = false;
+                        break;
+                    }
+                    a21Re[dstBase + i] = av.re;
+                    a21Im[dstBase + i] = av.im;
+                    if (av.im !== 0) a21Real = false;
+                }
+                if (!a21Plain) break;
+            }
+            if (a21Plain) {
+                const a12Re = new Float64Array(kb);
+                const a12Im = new Float64Array(kb);
+                const sRe = new Float64Array(rowsL);
+                const sIm = new Float64Array(rowsL);
+                for (let j = 0; j < colsU; j++) {
+                    const a12Col = off + k + (colA22 + j) * ld;
+                    const a22Col = off + rowA22 + (colA22 + j) * ld;
+                    let a12Plain = true;
+                    let a12Real = true;
+                    for (let p = 0; p < kb; p++) {
+                        const bv = data[a12Col + p];
+                        if (!isPlainComplexNumber(bv)) {
+                            a12Plain = false;
+                            break;
                         }
-                        // A22[i,j] := A22[i,j] - sum
-                        rowPhys.data[rowPhys.offset + (colA22 + j) * rowPhys.increment] = Complex.sub(rowPhys.data[rowPhys.offset + (colA22 + j) * rowPhys.increment] as ComplexType, sum);
+                        a12Re[p] = bv.re;
+                        a12Im[p] = bv.im;
+                        if (bv.im !== 0) a12Real = false;
+                    }
+                    if (!a12Plain) {
+                        for (let i = 0; i < rowsL; i++) {
+                            let sum = Complex.zero();
+                            for (let p = 0; p < kb; p++) {
+                                sum = Complex.add(sum, Complex.mul(data[off + rowA22 + i + (k + p) * ld], data[a12Col + p]));
+                            }
+                            data[a22Col + i] = Complex.sub(data[a22Col + i], sum);
+                        }
+                        continue;
+                    }
+                    if (a21Real && a12Real) {
+                        sRe.fill(0);
+                        for (let p = 0; p < kb; p++) {
+                            const br = a12Re[p];
+                            const aBase = p * rowsL;
+                            for (let i = 0; i < rowsL; i++) sRe[i] += a21Re[aBase + i] * br;
+                        }
+                        for (let i = 0; i < rowsL; i++) {
+                            const cell = data[a22Col + i];
+                            data[a22Col + i] = isPlainComplexNumber(cell) ? new ComplexNumber(cell.re - sRe[i], cell.im - 0) : Complex.sub(cell, new ComplexNumber(sRe[i], 0));
+                        }
+                    } else {
+                        sRe.fill(0);
+                        sIm.fill(0);
+                        for (let p = 0; p < kb; p++) {
+                            const br = a12Re[p];
+                            const bi = a12Im[p];
+                            const aBase = p * rowsL;
+                            if (bi !== 0) {
+                                for (let i = 0; i < rowsL; i++) {
+                                    const ar = a21Re[aBase + i];
+                                    const ai = a21Im[aBase + i];
+                                    sRe[i] += ar * br - ai * bi;
+                                    sIm[i] += ar * bi + ai * br;
+                                }
+                            } else {
+                                for (let i = 0; i < rowsL; i++) {
+                                    const ar = a21Re[aBase + i];
+                                    const ai = a21Im[aBase + i];
+                                    if (ai === 0) {
+                                        sRe[i] += ar * br;
+                                    } else {
+                                        sRe[i] += ar * br - ai * bi;
+                                        sIm[i] += ar * bi + ai * br;
+                                    }
+                                }
+                            }
+                        }
+                        for (let i = 0; i < rowsL; i++) {
+                            const cell = data[a22Col + i];
+                            data[a22Col + i] = isPlainComplexNumber(cell) ? new ComplexNumber(cell.re - sRe[i], cell.im - sIm[i]) : Complex.sub(cell, new ComplexNumber(sRe[i], sIm[i]));
+                        }
+                    }
+                }
+                return;
+            }
+        }
+
+        const bs = blockSizeInner;
+        for (let jj = 0; jj < colsU; jj += bs) {
+            const jend = Math.min(jj + bs, colsU);
+            for (let ii = 0; ii < rowsL; ii += bs) {
+                const iend = Math.min(ii + bs, rowsL);
+                for (let j = jj; j < jend; j++) {
+                    const a12Col = off + k + (colA22 + j) * ld;
+                    const a22Col = off + rowA22 + (colA22 + j) * ld;
+                    for (let i = ii; i < iend; i++) {
+                        let sum = Complex.zero();
+                        const a21Row = off + rowA22 + i;
+                        for (let p = 0; p < kb; p++) {
+                            sum = Complex.add(sum, Complex.mul(data[a21Row + (k + p) * ld], data[a12Col + p]));
+                        }
+                        data[a22Col + i] = Complex.sub(data[a22Col + i], sum);
                     }
                 }
             }
@@ -1598,38 +2209,160 @@ abstract class LAPACK {
         const m = LU.rows;
         const n = MatrixStorage.requiredColumns(LU);
         const nrhs = MatrixStorage.requiredColumns(B) ?? 1;
-        // Make a copy of B (we don't want to modify user's B unless intended)
         const X = BLAS.copy(B) as MatrixRef<ComplexType>;
-        // 1) Apply row permutations to RHS: B' = P * B
-        // piv[k] gives row swapped into position k
         for (let k = 0; k < piv.length; k++) {
             const pk = piv[k];
-            if (pk !== k) {
-                // swap rows k and pk in X
-                MatrixStorage.swapRows(X, k, pk);
+            if (pk !== k) MatrixStorage.swapRows(X, k, pk);
+        }
+
+        const luData = LU.data;
+        const luOff = LU.offset;
+        const luLd = LU.leadingDimension;
+        const xData = X.data;
+        const xOff = X.offset;
+        const xLd = X.leadingDimension;
+        const minmn = Math.min(n, m);
+
+        if (Complex.engine === 'number' && m > 0 && n > 0 && nrhs > 0) {
+            const luRe = new Float64Array(m * n);
+            const luIm = new Float64Array(m * n);
+            let luPlain = true;
+            let luReal = true;
+            for (let p = 0; p < n; p++) {
+                const col = luOff + p * luLd;
+                for (let i = 0; i < m; i++) {
+                    const v = luData[col + i];
+                    if (!isPlainComplexNumber(v)) {
+                        luPlain = false;
+                        break;
+                    }
+                    luRe[i * n + p] = v.re;
+                    luIm[i * n + p] = v.im;
+                    if (v.im !== 0) luReal = false;
+                }
+                if (!luPlain) break;
+            }
+            if (luPlain) {
+                const xRe = new Float64Array(m);
+                const xIm = new Float64Array(m);
+                for (let j = 0; j < nrhs; j++) {
+                    const xCol = xOff + j * xLd;
+                    let colPlain = true;
+                    let colReal = true;
+                    for (let i = 0; i < m; i++) {
+                        const xv = xData[xCol + i];
+                        if (!isPlainComplexNumber(xv)) {
+                            colPlain = false;
+                            break;
+                        }
+                        xRe[i] = xv.re;
+                        xIm[i] = xv.im;
+                        if (xv.im !== 0) colReal = false;
+                    }
+                    if (!colPlain) {
+                        for (let i = 0; i < m; i++) {
+                            let sum = xData[xCol + i];
+                            const pEnd = Math.min(i, n);
+                            for (let p = 0; p < pEnd; p++) sum = Complex.sub(sum, Complex.mul(luData[luOff + i + p * luLd], xData[xCol + p]));
+                            xData[xCol + i] = sum;
+                        }
+                        for (let i = minmn - 1; i >= 0; i--) {
+                            let sum = xData[xCol + i];
+                            for (let p = i + 1; p < n; p++) sum = Complex.sub(sum, Complex.mul(luData[luOff + i + p * luLd], xData[xCol + p]));
+                            xData[xCol + i] = Complex.rdiv(sum, luData[luOff + i + i * luLd]);
+                        }
+                        continue;
+                    }
+                    if (luReal && colReal) {
+                        for (let i = 0; i < m; i++) {
+                            const rowBase = i * n;
+                            const pEnd = i < n ? i : n;
+                            let sRe = xRe[i];
+                            for (let p = 0; p < pEnd; p++) sRe -= luRe[rowBase + p] * xRe[p];
+                            xRe[i] = sRe;
+                        }
+                        for (let i = minmn - 1; i >= 0; i--) {
+                            const rowBase = i * n;
+                            let sRe = xRe[i];
+                            for (let p = i + 1; p < n; p++) sRe -= luRe[rowBase + p] * xRe[p];
+                            lapackDivUnboxed(sRe, xIm[i], luRe[rowBase + i], 0);
+                            xRe[i] = lapackDivRe;
+                            xIm[i] = lapackDivIm;
+                        }
+                        for (let i = 0; i < m; i++) {
+                            xData[xCol + i] = new ComplexNumber(xRe[i], xIm[i]);
+                        }
+                    } else {
+                        for (let i = 0; i < m; i++) {
+                            const rowBase = i * n;
+                            const pEnd = i < n ? i : n;
+                            let sRe = xRe[i];
+                            let sIm = xIm[i];
+                            for (let p = 0; p < pEnd; p++) {
+                                const lr = luRe[rowBase + p];
+                                const li = luIm[rowBase + p];
+                                const xr = xRe[p];
+                                const xi = xIm[p];
+                                if (li === 0 && xi === 0) {
+                                    sRe -= lr * xr;
+                                    sIm -= 0;
+                                } else {
+                                    sRe -= lr * xr - li * xi;
+                                    sIm -= lr * xi + li * xr;
+                                }
+                            }
+                            xRe[i] = sRe;
+                            xIm[i] = sIm;
+                        }
+                        for (let i = minmn - 1; i >= 0; i--) {
+                            const rowBase = i * n;
+                            let sRe = xRe[i];
+                            let sIm = xIm[i];
+                            for (let p = i + 1; p < n; p++) {
+                                const ur = luRe[rowBase + p];
+                                const ui = luIm[rowBase + p];
+                                const xr = xRe[p];
+                                const xi = xIm[p];
+                                if (ui === 0 && xi === 0) {
+                                    sRe -= ur * xr;
+                                    sIm -= 0;
+                                } else {
+                                    sRe -= ur * xr - ui * xi;
+                                    sIm -= ur * xi + ui * xr;
+                                }
+                            }
+                            lapackDivUnboxed(sRe, sIm, luRe[rowBase + i], luIm[rowBase + i]);
+                            xRe[i] = lapackDivRe;
+                            xIm[i] = lapackDivIm;
+                        }
+                        for (let i = 0; i < m; i++) {
+                            xData[xCol + i] = new ComplexNumber(xRe[i], xIm[i]);
+                        }
+                    }
+                }
+                return X;
             }
         }
-        // 2) Solve L * y = B'  (forward substitution), L has 1's on diagonal and multipliers in strictly lower part
+
         for (let j = 0; j < nrhs; j++) {
+            const xCol = xOff + j * xLd;
             for (let i = 0; i < m; i++) {
-                let sum = X.data[X.offset + i + j * X.leadingDimension];
-                for (let p = 0; p < i && p < n; p++) {
-                    sum = Complex.sub(sum, Complex.mul(LU.data[LU.offset + i + p * LU.leadingDimension], X.data[X.offset + p + j * X.leadingDimension]));
+                let sum = xData[xCol + i];
+                const pEnd = i < n ? i : n;
+                for (let p = 0; p < pEnd; p++) {
+                    sum = Complex.sub(sum, Complex.mul(luData[luOff + i + p * luLd], xData[xCol + p]));
                 }
-                // For L diagonal, divide by 1 (skip)
-                X.data[X.offset + i + j * X.leadingDimension] = sum;
+                xData[xCol + i] = sum;
             }
         }
-        // 3) Solve U * x = y (back substitution). U is upper triangular (n columns)
         for (let j = 0; j < nrhs; j++) {
-            for (let i = Math.min(n, m) - 1; i >= 0; i--) {
-                let sum = X.data[X.offset + i + j * X.leadingDimension];
+            const xCol = xOff + j * xLd;
+            for (let i = minmn - 1; i >= 0; i--) {
+                let sum = xData[xCol + i];
                 for (let p = i + 1; p < n; p++) {
-                    sum = Complex.sub(sum, Complex.mul(LU.data[LU.offset + i + p * LU.leadingDimension], X.data[X.offset + p + j * X.leadingDimension]));
+                    sum = Complex.sub(sum, Complex.mul(luData[luOff + i + p * luLd], xData[xCol + p]));
                 }
-                const diag = LU.data[LU.offset + i + i * LU.leadingDimension];
-                // divide by diag (may be zero => Inf/NaN propagate as intended)
-                X.data[X.offset + i + j * X.leadingDimension] = Complex.rdiv(sum, diag);
+                xData[xCol + i] = Complex.rdiv(sum, luData[luOff + i + i * luLd]);
             }
         }
         return X;
@@ -1699,6 +2432,146 @@ abstract class LAPACK {
         if (A.dimension[0] !== A.dimension[1]) throw new Error('LAPACK.potrf: A must be square');
 
         const L = MultiArray.copy(A) as MultiArray;
+        const lArr = L.array as ComplexType[];
+
+        if (Complex.engine === 'number' && n > 0) {
+            const total = n * n;
+            const bufRe = new Float64Array(total);
+            const bufIm = new Float64Array(total);
+            let allPlain = true;
+            let allReal = true;
+            for (let idx = 0; idx < total; idx++) {
+                const v = lArr[idx];
+                if (!isPlainComplexNumber(v)) {
+                    allPlain = false;
+                    break;
+                }
+                bufRe[idx] = v.re;
+                bufIm[idx] = v.im;
+                if (v.im !== 0) allReal = false;
+            }
+            if (allPlain) {
+                if (uplo === 'lower') {
+                    if (allReal) {
+                        for (let j = 0; j < n; j++) {
+                            let sum = bufRe[j + j * n];
+                            for (let k = 0; k < j; k++) {
+                                const lkj = bufRe[j + k * n];
+                                sum -= lkj * lkj;
+                            }
+                            if (sum <= 0) throw new Error('LAPACK.potrf: matrix is not positive definite');
+                            const diag = Math.sqrt(sum);
+                            bufRe[j + j * n] = diag;
+                            const jCol = j * n;
+                            for (let i = j + 1; i < n; i++) {
+                                let s = bufRe[jCol + i];
+                                for (let k = 0; k < j; k++) s -= bufRe[i + k * n] * bufRe[j + k * n];
+                                bufRe[jCol + i] = s / diag;
+                            }
+                        }
+                        for (let j = 0; j < n; j++) {
+                            const jCol = j * n;
+                            for (let i = 0; i < j; i++) lArr[jCol + i] = new ComplexNumber(0, 0);
+                            for (let i = j; i < n; i++) lArr[jCol + i] = new ComplexNumber(bufRe[jCol + i], 0);
+                        }
+                    } else {
+                        for (let j = 0; j < n; j++) {
+                            let sum = bufRe[j + j * n];
+                            for (let k = 0; k < j; k++) {
+                                const r = bufRe[j + k * n];
+                                const im = bufIm[j + k * n];
+                                sum -= r * r + im * im;
+                            }
+                            if (sum <= 0) throw new Error('LAPACK.potrf: matrix is not positive definite');
+                            const diag = Math.sqrt(sum);
+                            bufRe[j + j * n] = diag;
+                            bufIm[j + j * n] = 0;
+                            const jCol = j * n;
+                            for (let i = j + 1; i < n; i++) {
+                                let sRe = bufRe[jCol + i];
+                                let sIm = bufIm[jCol + i];
+                                for (let k = 0; k < j; k++) {
+                                    const ar = bufRe[i + k * n];
+                                    const ai = bufIm[i + k * n];
+                                    const br = bufRe[j + k * n];
+                                    const bi = -bufIm[j + k * n];
+                                    sRe -= ar * br - ai * bi;
+                                    sIm -= ar * bi + ai * br;
+                                }
+                                bufRe[jCol + i] = sRe / diag;
+                                bufIm[jCol + i] = sIm / diag;
+                            }
+                        }
+                        for (let j = 0; j < n; j++) {
+                            const jCol = j * n;
+                            for (let i = 0; i < j; i++) lArr[jCol + i] = new ComplexNumber(0, 0);
+                            for (let i = j; i < n; i++) lArr[jCol + i] = new ComplexNumber(bufRe[jCol + i], bufIm[jCol + i]);
+                        }
+                    }
+                } else {
+                    if (allReal) {
+                        for (let j = 0; j < n; j++) {
+                            const jCol = j * n;
+                            let sum = bufRe[jCol + j];
+                            for (let k = 0; k < j; k++) {
+                                const ukj = bufRe[jCol + k];
+                                sum -= ukj * ukj;
+                            }
+                            if (sum <= 0) throw new Error('LAPACK.potrf: matrix is not positive definite');
+                            const diag = Math.sqrt(sum);
+                            bufRe[jCol + j] = diag;
+                            for (let i = j + 1; i < n; i++) {
+                                const iCol = i * n;
+                                let s = bufRe[iCol + j];
+                                for (let k = 0; k < j; k++) s -= bufRe[jCol + k] * bufRe[iCol + k];
+                                bufRe[iCol + j] = s / diag;
+                            }
+                        }
+                        for (let j = 0; j < n; j++) {
+                            const jCol = j * n;
+                            for (let i = 0; i <= j; i++) lArr[jCol + i] = new ComplexNumber(bufRe[jCol + i], 0);
+                            for (let i = j + 1; i < n; i++) lArr[jCol + i] = new ComplexNumber(0, 0);
+                        }
+                    } else {
+                        for (let j = 0; j < n; j++) {
+                            const jCol = j * n;
+                            let sum = bufRe[jCol + j];
+                            for (let k = 0; k < j; k++) {
+                                const r = bufRe[jCol + k];
+                                const im = bufIm[jCol + k];
+                                sum -= r * r + im * im;
+                            }
+                            if (sum <= 0) throw new Error('LAPACK.potrf: matrix is not positive definite');
+                            const diag = Math.sqrt(sum);
+                            bufRe[jCol + j] = diag;
+                            bufIm[jCol + j] = 0;
+                            for (let i = j + 1; i < n; i++) {
+                                const iCol = i * n;
+                                let sRe = bufRe[iCol + j];
+                                let sIm = bufIm[iCol + j];
+                                for (let k = 0; k < j; k++) {
+                                    const ar = bufRe[jCol + k];
+                                    const ai = -bufIm[jCol + k];
+                                    const br = bufRe[iCol + k];
+                                    const bi = bufIm[iCol + k];
+                                    sRe -= ar * br - ai * bi;
+                                    sIm -= ar * bi + ai * br;
+                                }
+                                bufRe[iCol + j] = sRe / diag;
+                                bufIm[iCol + j] = sIm / diag;
+                            }
+                        }
+                        for (let j = 0; j < n; j++) {
+                            const jCol = j * n;
+                            for (let i = 0; i <= j; i++) lArr[jCol + i] = new ComplexNumber(bufRe[jCol + i], bufIm[jCol + i]);
+                            for (let i = j + 1; i < n; i++) lArr[jCol + i] = new ComplexNumber(0, 0);
+                        }
+                    }
+                }
+                MultiArray.setType(L);
+                return L;
+            }
+        }
 
         if (uplo === 'lower') {
             for (let j = 0; j < n; j++) {
@@ -2003,38 +2876,137 @@ abstract class LAPACK {
      * 4. `A = A - v*wᴴ - w*vᴴ`
      */
     public static readonly her2_zhtrd_update = (A: MultiArray, v: ComplexType[], tau: ComplexType, rowStart: number, colStart: number): void => {
-        // quick return if tau == 0
-        if (Complex.realIsZero(Complex.abs(tau))) return;
+        const m = A.dimension[0];
         const colLen = v.length;
-        // Compute w = tau * A * v
-        const w: ComplexType[] = new Array(colLen);
-        for (let i = 0; i < colLen; i++) {
-            let sum = Complex.zero();
-            for (let j = 0; j < colLen; j++) {
-                Complex.mulAndSumTo(sum, A.array[MultiArrayStorage.rowColumnIndex(A.dimension, rowStart + i, colStart + j)] as ComplexType, v[j]);
+        const aArr = A.array as ComplexType[];
+        if (Complex.engine === 'number' && isPlainComplexNumber(tau)) {
+            const tRe = tau.re;
+            const tIm = tau.im;
+            if (isZeroAbsNumber(tRe, tIm)) return;
+            const vRe = new Float64Array(colLen);
+            const vIm = new Float64Array(colLen);
+            let allPlain = true;
+            for (let i = 0; i < colLen; i++) {
+                const vi = v[i];
+                if (!isPlainComplexNumber(vi)) {
+                    allPlain = false;
+                    break;
+                }
+                vRe[i] = vi.re;
+                vIm[i] = vi.im;
             }
-            w[i] = Complex.mul(tau, sum);
+            if (allPlain) {
+                const wRe = new Float64Array(colLen);
+                const wIm = new Float64Array(colLen);
+                for (let j = 0; j < colLen; j++) {
+                    const colBase = rowStart + (colStart + j) * m;
+                    const vr = vRe[j];
+                    const vi = vIm[j];
+                    for (let i = 0; i < colLen; i++) {
+                        const aij = aArr[colBase + i];
+                        if (!isPlainComplexNumber(aij)) {
+                            allPlain = false;
+                            break;
+                        }
+                        if (aij.im === 0 && vi === 0 && wIm[i] === 0) {
+                            wRe[i] += aij.re * vr;
+                        } else {
+                            wRe[i] += aij.re * vr - aij.im * vi;
+                            wIm[i] += aij.re * vi + aij.im * vr;
+                        }
+                    }
+                    if (!allPlain) break;
+                }
+                if (allPlain) {
+                    let bRe = 0;
+                    let bIm = 0;
+                    for (let i = 0; i < colLen; i++) {
+                        const w0r = wRe[i];
+                        const w0i = wIm[i];
+                        const wr = tIm === 0 && w0i === 0 ? tRe * w0r : tRe * w0r - tIm * w0i;
+                        const wi = tIm === 0 && w0i === 0 ? 0 : tRe * w0i + tIm * w0r;
+                        wRe[i] = wr;
+                        wIm[i] = wi;
+                        const vr = vRe[i];
+                        const vi = -vIm[i];
+                        if (vi === 0 && wi === 0 && bIm === 0) {
+                            bRe += vr * wr;
+                        } else {
+                            bRe += vr * wr - vi * wi;
+                            bIm += vr * wi + vi * wr;
+                        }
+                    }
+                    const tbRe = tIm === 0 && bIm === 0 ? tRe * bRe : tRe * bRe - tIm * bIm;
+                    const tbIm = tIm === 0 && bIm === 0 ? 0 : tRe * bIm + tIm * bRe;
+                    const aRe = tbIm === 0 ? -0.5 * tbRe : -0.5 * tbRe - 0 * tbIm;
+                    const aIm = tbIm === 0 ? 0 : -0.5 * tbIm + 0 * tbRe;
+                    for (let i = 0; i < colLen; i++) {
+                        const vr = vRe[i];
+                        const vi = vIm[i];
+                        if (aIm === 0 && vi === 0 && wIm[i] === 0) {
+                            wRe[i] += aRe * vr;
+                        } else {
+                            wRe[i] += aRe * vr - aIm * vi;
+                            wIm[i] += aRe * vi + aIm * vr;
+                        }
+                    }
+                    for (let j = 0; j < colLen; j++) {
+                        const wjRe = wRe[j];
+                        const wjIm = -wIm[j];
+                        const vjRe = vRe[j];
+                        const vjIm = -vIm[j];
+                        const colAj = colStart + j;
+                        const colBase = rowStart + colAj * m;
+                        for (let i = 0; i <= j; i++) {
+                            const p1Re = vIm[i] === 0 && wjIm === 0 ? vRe[i] * wjRe : vRe[i] * wjRe - vIm[i] * wjIm;
+                            const p1Im = vIm[i] === 0 && wjIm === 0 ? 0 : vRe[i] * wjIm + vIm[i] * wjRe;
+                            const p2Re = wIm[i] === 0 && vjIm === 0 ? wRe[i] * vjRe : wRe[i] * vjRe - wIm[i] * vjIm;
+                            const p2Im = wIm[i] === 0 && vjIm === 0 ? 0 : wRe[i] * vjIm + wIm[i] * vjRe;
+                            const uRe = p1Re + p2Re;
+                            const uIm = p1Im + p2Im;
+                            const cell = aArr[colBase + i] as ComplexNumber;
+                            const nRe = cell.re - uRe;
+                            const nIm = cell.im - uIm;
+                            aArr[colBase + i] = new ComplexNumber(nRe, nIm);
+                            if (i !== j) {
+                                aArr[colAj + (rowStart + i) * m] = new ComplexNumber(nRe, -nIm);
+                            }
+                        }
+                    }
+                    return;
+                }
+            }
         }
-        // Compute beta = vᴴ * w
-        let beta = Complex.zero();
+        if (Complex.realIsZero(Complex.abs(tau))) return;
+        const w: ComplexType[] = new Array(colLen);
+        for (let i = 0; i < colLen; i++) w[i] = Complex.zero();
+        for (let j = 0; j < colLen; j++) {
+            const colBase = rowStart + (colStart + j) * m;
+            const vj = v[j];
+            for (let i = 0; i < colLen; i++) {
+                Complex.mulAndSumTo(w[i], aArr[colBase + i], vj);
+            }
+        }
+        for (let i = 0; i < colLen; i++) w[i] = Complex.mul(tau, w[i]);
+        const beta = Complex.zero();
         for (let i = 0; i < colLen; i++) {
             Complex.mulAndSumTo(beta, Complex.conj(v[i]), w[i]);
         }
-        // alpha = - 1/2 * tau * beta
         const alpha = Complex.mul(Complex.minusonediv2(), Complex.mul(tau, beta));
-        // w = w + alpha * v  (note: difference in sign convention is implementation detail)
         for (let i = 0; i < colLen; i++) {
             Complex.mulAndSumTo(w[i], alpha, v[i]);
         }
-        // A = A - (v*wᴴ + w*vᴴ)  (update Hermitian submatrix)
-        for (let i = 0; i < colLen; i++) {
-            for (let j = i; j < colLen; j++) {
-                const update = Complex.add(Complex.mul(v[i], Complex.conj(w[j])), Complex.mul(w[i], Complex.conj(v[j])));
-                const Ai = rowStart + i;
-                const Aj = colStart + j;
-                A.array[MultiArrayStorage.rowColumnIndex(A.dimension, Ai, Aj)] = Complex.sub(A.array[MultiArrayStorage.rowColumnIndex(A.dimension, Ai, Aj)] as ComplexType, update);
+        for (let j = 0; j < colLen; j++) {
+            const colAj = colStart + j;
+            const colBase = rowStart + colAj * m;
+            const wjConj = Complex.conj(w[j]);
+            const vjConj = Complex.conj(v[j]);
+            for (let i = 0; i <= j; i++) {
+                const update = Complex.add(Complex.mul(v[i], wjConj), Complex.mul(w[i], vjConj));
+                const updated = Complex.sub(aArr[colBase + i], update);
+                aArr[colBase + i] = updated;
                 if (i !== j) {
-                    A.array[MultiArrayStorage.rowColumnIndex(A.dimension, Aj, Ai)] = Complex.conj(A.array[MultiArrayStorage.rowColumnIndex(A.dimension, Ai, Aj)] as ComplexType);
+                    aArr[colAj + (rowStart + i) * m] = Complex.conj(updated);
                 }
             }
         }
@@ -2092,27 +3064,7 @@ abstract class LAPACK {
              *
              *   Q[k+1:n-1, :] ← (I − τ v vᴴ) Q[k+1:n-1, :]
              */
-
-            // w = vᴴ · Q_sub
-            const w: ComplexType[] = new Array(n);
-            for (let j = 0; j < n; j++) {
-                let sum = Complex.zero();
-                for (let i = 0; i < m; i++) {
-                    Complex.mulAndSumTo(sum, Complex.conj(v[i]), Q.array[MultiArrayStorage.rowColumnIndex(Q.dimension, k + 1 + i, j)] as ComplexType);
-                }
-                w[j] = sum;
-            }
-
-            // Q_sub ← Q_sub − τ · v · w
-            for (let i = 0; i < m; i++) {
-                const scale = Complex.mul(tau, v[i]);
-                for (let j = 0; j < n; j++) {
-                    Q.array[MultiArrayStorage.rowColumnIndex(Q.dimension, k + 1 + i, j)] = Complex.sub(
-                        Q.array[MultiArrayStorage.rowColumnIndex(Q.dimension, k + 1 + i, j)] as ComplexType,
-                        Complex.mul(scale, w[j]),
-                    );
-                }
-            }
+            LAPACK.larf('L', Q, v, tau, k + 1, 0);
         }
 
         return Q;
@@ -2336,11 +3288,93 @@ abstract class LAPACK {
         const n = T.rows;
         if (n === 0) return { D: [], V: MatrixStorage.create<ComplexType>(0, 0) };
         if (n === 1) return { D: [T.data[T.offset + 0 + 0 * T.leadingDimension]], V: MatrixStorage.create(1, 1, () => Complex.one()) };
+        const maxS = toNumber(maxSweeps);
+        const tolNum = toNumber(tol);
+
+        if (Complex.engine === 'number') {
+            const tData = T.data;
+            const tOff = T.offset;
+            const tLd = T.leadingDimension;
+            const tBuf = new Float64Array(n * n);
+            let allPlainReal = true;
+            for (let j = 0; j < n; j++) {
+                const col = tOff + j * tLd;
+                const dCol = j * n;
+                for (let i = 0; i < n; i++) {
+                    const v = tData[col + i];
+                    if (!isPlainComplexNumber(v) || v.im !== 0) {
+                        allPlainReal = false;
+                        break;
+                    }
+                    tBuf[dCol + i] = v.re;
+                }
+                if (!allPlainReal) break;
+            }
+            if (allPlainReal) {
+                const vBuf = new Float64Array(n * n);
+                for (let i = 0; i < n; i++) vBuf[i + i * n] = 1;
+                for (let sweep = 0; sweep < maxS; sweep++) {
+                    let maxOff = 0;
+                    for (let p = 0; p < n - 1; p++) {
+                        const pCol = p * n;
+                        for (let q = p + 1; q < n; q++) {
+                            const qCol = q * n;
+                            const tpq = tBuf[p + qCol];
+                            const absTpq = Math.abs(tpq);
+                            if (absTpq > maxOff) maxOff = absTpq;
+                            if (absTpq < tolNum) continue;
+                            const tpp = tBuf[p + pCol];
+                            const tqq = tBuf[q + qCol];
+                            const denom = 2 * tpq;
+                            if (isZeroCompareNumber(Math.abs(denom))) continue;
+                            const tau = (tqq - tpp) / denom;
+                            const signTau = tau >= 0 ? 1 : -1;
+                            const t = signTau / (Math.abs(tau) + Math.sqrt(1 + tau * tau));
+                            const c = 1 / Math.sqrt(1 + t * t);
+                            const s = t * c;
+                            for (let k = 0; k < n; k++) {
+                                if (k !== p && k !== q) {
+                                    const tkp = tBuf[k + pCol];
+                                    const tkq = tBuf[k + qCol];
+                                    const nkp = c * tkp - s * tkq;
+                                    const nkq = s * tkp + c * tkq;
+                                    tBuf[k + pCol] = nkp;
+                                    tBuf[p + k * n] = nkp;
+                                    tBuf[k + qCol] = nkq;
+                                    tBuf[q + k * n] = nkq;
+                                }
+                            }
+                            tBuf[p + pCol] = c * c * tpp - 2 * s * c * tpq + s * s * tqq;
+                            tBuf[q + qCol] = s * s * tpp + 2 * s * c * tpq + c * c * tqq;
+                            tBuf[p + qCol] = 0;
+                            tBuf[q + pCol] = 0;
+                            for (let r = 0; r < n; r++) {
+                                const vrp = vBuf[r + pCol];
+                                const vrq = vBuf[r + qCol];
+                                vBuf[r + pCol] = c * vrp - s * vrq;
+                                vBuf[r + qCol] = s * vrp + c * vrq;
+                            }
+                        }
+                    }
+                    if (maxOff < tolNum) break;
+                }
+                for (let j = 0; j < n; j++) {
+                    const col = tOff + j * tLd;
+                    const sCol = j * n;
+                    for (let i = 0; i < n; i++) tData[col + i] = new ComplexNumber(tBuf[sCol + i], 0);
+                }
+                const vData = new Array<ComplexType>(n * n);
+                for (let idx = 0; idx < n * n; idx++) vData[idx] = new ComplexNumber(vBuf[idx], 0);
+                const D = new Array<ComplexType>(n);
+                for (let i = 0; i < n; i++) D[i] = tData[tOff + i + i * tLd];
+                return { D, V: { data: vData, offset: 0, rows: n, columns: n, leadingDimension: n } };
+            }
+        }
         /* Initialize V = identity
          * Accumulator for eigenvectors (real) */
         const V: MatrixRef<ComplexType> = MultiArrayStorage.matrix(LAPACK.eye([n, n])) as MatrixRef<ComplexType>;
         /* Cyclic Jacobi with stable rotation formula (tau = (aqq-app)/(2*apq)) */
-        for (let sweep = 0; sweep < toNumber(maxSweeps); sweep++) {
+        for (let sweep = 0; sweep < maxS; sweep++) {
             let maxOff = Complex.zero();
             for (let p = 0; p < n - 1; p++) {
                 for (let q = p + 1; q < n; q++) {
