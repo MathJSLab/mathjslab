@@ -5,8 +5,10 @@ import { MultiArrayStorage } from './MultiArrayStorage';
 
 import { presentationRows } from '../test/helpers/ArrayStorage';
 import path from 'node:path';
-import { describe, it, expect } from '@jest/globals';
+import { describe, it, expect, beforeEach, afterEach } from '@jest/globals';
 import { Complex, ComplexType, toNumber } from './Complex';
+import { ComplexNumber } from './ComplexNumber';
+import { CoreFunctions } from './CoreFunctions';
 import { CharString } from './CharString';
 import { MathOperation } from './MathOperation';
 import { BLAS } from './BLAS';
@@ -2046,6 +2048,187 @@ describe(`${unitName} unit test (.${testExtension} test file).`, () => {
                     // Compare results
                     const err = LAPACKtest.frobenius_norm(MathOperation.minus(C_larf, C_ref) as MultiArray);
                     expect(err).toBeLessThan(EXPECT_TOL);
+                });
+            });
+
+            describe('Fast path parity across number, decimal, and non-ComplexNumber subclasses', () => {
+                class SubComplexNumber extends ComplexNumber {}
+
+                let previousEngine: typeof Complex.engine;
+
+                beforeEach(() => {
+                    previousEngine = Complex.engine;
+                });
+
+                afterEach(() => {
+                    Complex.engine = previousEngine;
+                });
+
+                it.each(['number', 'decimal'] as const)('computes LU, Cholesky, QR, and Hermitian eigen decomposition accurately (%s)', (engine) => {
+                    Complex.engine = engine;
+                    const A = new MultiArray([4, 4], (r, c) => Complex.create((r === c ? 6 : 0) + (r - c) * 0.5, r === c ? 0 : (r - c) * 0.25));
+                    const B = new MultiArray([4, 2], (r, c) => Complex.create(r + c, r - 2 * c));
+
+                    // LU + getrs
+                    const luWork = BLAS.copy(MultiArrayStorage.matrix(A) as MatrixRef<ComplexType>) as MatrixRef<ComplexType>;
+                    const { LU, piv, info } = LAPACK.getrf(luWork);
+                    expect(info).toBe(0);
+                    const X = LAPACK.getrs(LU, piv, MultiArrayStorage.matrix(B) as MatrixRef<ComplexType>);
+                    const XMat = new MultiArray([4, 2]);
+                    MultiArrayStorage.assignMatrix(XMat, X);
+                    MultiArray.setType(XMat);
+                    expect(LAPACKtest.frobenius_norm(MathOperation.minus(LinearAlgebra.mul(A, XMat), B) as MultiArray)).toBeLessThan(1e-11);
+
+                    // Direct verification of LAPACK.trsm_left_upper_block and LAPACK.gemm_blocked
+                    const blk = MatrixStorage.create<ComplexType>(4, 4, (i, j) => (i > j && i < 2 ? Complex.zero() : Complex.create(i + j + 2, j === i ? 0 : i - j)));
+                    const uBlock = MatrixStorage.submatrix(BLAS.copy(blk) as MatrixRef<ComplexType>, 0, 0, 2, 2);
+                    const rhsBlock = MatrixStorage.submatrix(BLAS.copy(blk) as MatrixRef<ComplexType>, 0, 2, 2, 2);
+                    LAPACK.trsm_left_upper_block(blk, 0, 2);
+                    const solvedBlock = MatrixStorage.submatrix(blk, 0, 2, 2, 2);
+                    const checkTrsm = MatrixStorage.create<ComplexType>(2, 2, () => Complex.zero());
+                    BLAS.gemm(Complex.one(), uBlock, solvedBlock, Complex.zero(), checkTrsm);
+                    expect(LAPACKtest.frobenius_norm(MathOperation.minus(LAPACKtest.array_to_multiarray(checkTrsm), LAPACKtest.array_to_multiarray(rhsBlock)) as MultiArray)).toBeLessThan(
+                        1e-11,
+                    );
+
+                    const gMat = MatrixStorage.create<ComplexType>(4, 4, (i, j) => Complex.create(i + 2 * j + 1, j - i));
+                    const gRef = BLAS.copy(gMat) as MatrixRef<ComplexType>;
+                    LAPACK.gemm_blocked(gMat, 0, 2);
+                    BLAS.gemm(
+                        Complex.minusone(),
+                        MatrixStorage.submatrix(gRef, 2, 0, 2, 2),
+                        MatrixStorage.submatrix(gRef, 0, 2, 2, 2),
+                        Complex.one(),
+                        MatrixStorage.submatrix(gRef, 2, 2, 2, 2),
+                    );
+                    expect(
+                        LAPACKtest.frobenius_norm(
+                            MathOperation.minus(
+                                LAPACKtest.array_to_multiarray(MatrixStorage.submatrix(gMat, 2, 2, 2, 2)),
+                                LAPACKtest.array_to_multiarray(MatrixStorage.submatrix(gRef, 2, 2, 2, 2)),
+                            ) as MultiArray,
+                        ),
+                    ).toBeLessThan(1e-11);
+
+                    // Cholesky lower and upper on Hermitian positive-definite matrix
+                    const H = LinearAlgebra.mul(LinearAlgebra.ctranspose(A) as MultiArray, A);
+                    for (let i = 0; i < 4; i++) H.array[i + i * 4] = Complex.add(H.array[i + i * 4] as ComplexType, Complex.create(2, 0));
+                    MultiArray.setType(H);
+                    expect(LAPACK.is_positive_definite(MultiArrayStorage.matrix(H) as MatrixRef<ComplexType>)).toBe(true);
+                    const L = LAPACK.potrf(H, { uplo: 'lower' });
+                    expect(LAPACKtest.frobenius_norm(MathOperation.minus(LinearAlgebra.mul(L, LinearAlgebra.ctranspose(L) as MultiArray), H) as MultiArray)).toBeLessThan(1e-10);
+                    const U = LAPACK.potrf(H, { uplo: 'upper' });
+                    expect(LAPACKtest.frobenius_norm(MathOperation.minus(LinearAlgebra.mul(LinearAlgebra.ctranspose(U) as MultiArray, U), H) as MultiArray)).toBeLessThan(1e-10);
+
+                    // QR factorization
+                    const { R, taus } = LAPACK.geqr2(A);
+                    const Q = LAPACK.orgqr(R, taus);
+                    LAPACK.triu_inplace(R);
+                    expect(LAPACKtest.frobenius_norm(MathOperation.minus(LinearAlgebra.mul(Q, R), A) as MultiArray)).toBeLessThan(1e-11);
+
+                    // Hermitian eigen decomposition
+                    const eig = LAPACK.eig_hermitian(H, true);
+                    expect(LAPACKtest.frobenius_norm(MathOperation.minus(LinearAlgebra.mul(H, eig.V!), LinearAlgebra.mul(eig.V!, eig.D)) as MultiArray)).toBeLessThan(1e-9);
+                });
+
+                it('falls back cleanly for custom ComplexNumber subclasses across LAPACK and CoreFunctions reductions', () => {
+                    Complex.engine = 'number';
+                    const sub = (re: number, im = 0): ComplexType => new SubComplexNumber(re, im);
+
+                    const A = MatrixStorage.create<ComplexType>(3, 3, (i, j) => sub((i === j ? 5 : 0) + i - j, i === j ? 0 : (i - j) * 0.5));
+                    const B = MatrixStorage.create<ComplexType>(3, 2, (i, j) => sub(i + 1, j));
+                    const { LU, piv, info } = LAPACK.getrf_blocked(A, 2);
+                    expect(info).toBe(0);
+                    const X = LAPACK.getrs(LU, piv, B);
+                    expect(X.rows).toBe(3);
+
+                    // CoreFunctions.sum & prod with real, complex, NaN, omitnan, -0, and subclass fallback
+                    const t3d = new MultiArray([2, 3, 2], (r, c, p) => (r === 1 && c === 2 && p === 1 ? Complex.create(NaN, 0) : Complex.create(r + c * 2 + p, p === 2 ? -1 : 0)));
+                    const sumInclude = CoreFunctions.sum(t3d, Complex.create(2), new CharString('includenan')) as MultiArray;
+                    const sumOmit = CoreFunctions.sum(t3d, Complex.create(2), new CharString('omitnan')) as MultiArray;
+                    expect(Number.isNaN(Complex.realToNumber(sumInclude.array[0] as ComplexType))).toBe(true);
+                    expect(Complex.realToNumber(sumOmit.array[0] as ComplexType)).toBeCloseTo(12);
+                    expect(Complex.imagToNumber(sumOmit.array[2] as ComplexType)).toBeCloseTo(-3);
+
+                    const prodOmit = CoreFunctions.prod(t3d, Complex.create(2), new CharString('omitnan')) as MultiArray;
+                    expect(Complex.realToNumber(prodOmit.array[0] as ComplexType)).toBeCloseTo(32);
+
+                    const subArr = new MultiArray([2, 2]);
+                    subArr.array = [sub(1, 1), sub(2, 0), sub(3, -1), sub(4, 2)];
+                    MultiArray.setType(subArr);
+                    const subSum = CoreFunctions.sum(subArr, Complex.create(1)) as MultiArray;
+                    expect(Complex.realToNumber(subSum.array[0] as ComplexType)).toBeCloseTo(3);
+                    expect(Complex.imagToNumber(subSum.array[0] as ComplexType)).toBeCloseTo(1);
+                    expect(Complex.realToNumber(subSum.array[1] as ComplexType)).toBeCloseTo(7);
+                    expect(Complex.imagToNumber(subSum.array[1] as ComplexType)).toBeCloseTo(1);
+                });
+
+                it('preserves NaN, non-finite her2_zhtrd_update, and -0 imaginary parity across LAPACK and CoreFunctions.prod', () => {
+                    // is_positive_definite returns false on NaN in number, decimal, and subclass paths
+                    for (const engine of ['number', 'decimal'] as const) {
+                        Complex.engine = engine;
+                        const nanMat = MatrixStorage.create<ComplexType>(1, 1, () => Complex.create(NaN, 0));
+                        expect(LAPACK.is_positive_definite(nanMat)).toBe(false);
+                    }
+                    Complex.engine = 'number';
+                    expect(LAPACK.is_positive_definite(MatrixStorage.create<ComplexType>(1, 1, () => new SubComplexNumber(NaN, 0)))).toBe(false);
+
+                    // her2_zhtrd_update: real matrix + real reflector with non-finite tau preserves im=0 (REAL type)
+                    const eyeFast = new MultiArray([2, 2], (r, c) => new ComplexNumber(r === c ? 1 : 0, 0));
+                    const eyeRef = new MultiArray([2, 2], (r, c) => new SubComplexNumber(r === c ? 1 : 0, 0));
+                    LAPACK.her2_zhtrd_update(eyeFast, [new ComplexNumber(1, 0), new ComplexNumber(0, 0)], new ComplexNumber(-Infinity, 0), 0, 0);
+                    LAPACK.her2_zhtrd_update(eyeRef, [new SubComplexNumber(1, 0), new SubComplexNumber(0, 0)], new SubComplexNumber(-Infinity, 0), 0, 0);
+                    for (let k = 0; k < 4; k++) {
+                        const a = eyeFast.array[k] as ComplexNumber;
+                        const b = eyeRef.array[k] as ComplexNumber;
+                        expect(Object.is(a.re, b.re)).toBe(true);
+                        expect(Object.is(a.im, b.im)).toBe(true);
+                        expect(a.type).toBe(b.type);
+                    }
+
+                    // Signed-zero (-0) imaginary parity in trsm_left_upper_block, getrs, larf_left, larf('L')
+                    const blkFast = MatrixStorage.create<ComplexType>(2, 3, (i, j) => (j < 2 ? new ComplexNumber(i <= j ? 2 : 0, 0) : new ComplexNumber(4, -0)));
+                    const blkRef = MatrixStorage.create<ComplexType>(2, 3, (i, j) => (j < 2 ? new SubComplexNumber(i <= j ? 2 : 0, 0) : new SubComplexNumber(4, -0)));
+                    LAPACK.trsm_left_upper_block(blkFast, 0, 2);
+                    LAPACK.trsm_left_upper_block(blkRef, 0, 2);
+                    for (let i = 0; i < 2; i++) {
+                        expect(Object.is(Complex.imagToNumber(blkFast.data[i + 4]), Complex.imagToNumber(blkRef.data[i + 4]))).toBe(true);
+                    }
+
+                    const luFast = MatrixStorage.create<ComplexType>(2, 2, (i, j) => new ComplexNumber(i === j ? 2 : 0, 0));
+                    const luRef = MatrixStorage.create<ComplexType>(2, 2, (i, j) => new SubComplexNumber(i === j ? 2 : 0, 0));
+                    const rhsFast = MatrixStorage.create<ComplexType>(2, 1, () => new ComplexNumber(4, -0));
+                    const rhsRef = MatrixStorage.create<ComplexType>(2, 1, () => new SubComplexNumber(4, -0));
+                    const xFast = LAPACK.getrs(luFast, [0, 1], rhsFast);
+                    const xRef = LAPACK.getrs(luRef, [0, 1], rhsRef);
+                    for (let i = 0; i < 2; i++) {
+                        expect(Object.is(Complex.imagToNumber(xFast.data[i]), Complex.imagToNumber(xRef.data[i]))).toBe(true);
+                    }
+
+                    const cLarfLeftFast = new MultiArray([2, 1], () => new ComplexNumber(3, -0));
+                    const cLarfLeftRef = new MultiArray([2, 1], () => new SubComplexNumber(3, -0));
+                    LAPACK.larf_left(cLarfLeftFast, [new ComplexNumber(1, 0), new ComplexNumber(0, 0)], new ComplexNumber(2, 0), 0, 0);
+                    LAPACK.larf_left(cLarfLeftRef, [new SubComplexNumber(1, 0), new SubComplexNumber(0, 0)], new SubComplexNumber(2, 0), 0, 0);
+                    for (let i = 0; i < 2; i++) {
+                        expect(Object.is(Complex.imagToNumber(cLarfLeftFast.array[i] as ComplexType), Complex.imagToNumber(cLarfLeftRef.array[i] as ComplexType))).toBe(true);
+                    }
+
+                    const cLarfFast = new MultiArray([2, 1], () => new ComplexNumber(3, -0));
+                    const cLarfRef = new MultiArray([2, 1], () => new SubComplexNumber(3, -0));
+                    LAPACK.larf('L', cLarfFast, [new ComplexNumber(1, 0), new ComplexNumber(0, 0)], new ComplexNumber(2, 0), 0, 0);
+                    LAPACK.larf('L', cLarfRef, [new SubComplexNumber(1, 0), new SubComplexNumber(0, 0)], new SubComplexNumber(2, 0), 0, 0);
+                    for (let i = 0; i < 2; i++) {
+                        expect(Object.is(Complex.imagToNumber(cLarfFast.array[i] as ComplexType), Complex.imagToNumber(cLarfRef.array[i] as ComplexType))).toBe(true);
+                    }
+
+                    // CoreFunctions.prod resets -0 imaginary accumulator to +0 on subsequent real multiply
+                    const prodArr = new MultiArray([3, 1]);
+                    prodArr.array = [new ComplexNumber(-1, -2), new ComplexNumber(0, 0), new ComplexNumber(2, 0)];
+                    MultiArray.setType(prodArr);
+                    const prodRes = CoreFunctions.prod(prodArr) as ComplexNumber;
+                    const expectedProd = Complex.mul(Complex.mul(new ComplexNumber(-1, -2), new ComplexNumber(0, 0)), new ComplexNumber(2, 0)) as ComplexNumber;
+                    expect(Object.is(prodRes.re, expectedProd.re)).toBe(true);
+                    expect(Object.is(prodRes.im, expectedProd.im)).toBe(true);
                 });
             });
         });

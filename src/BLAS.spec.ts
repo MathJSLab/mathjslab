@@ -1,11 +1,12 @@
 /// <reference types="jest" />
-import { type MatrixRef, vectorRef, vectorMap } from './ArrayReference';
+import { type MatrixRef, matrixRef, vectorRef, vectorMap } from './ArrayReference';
 import { MatrixStorage } from './MatrixStorage';
 import { MultiArrayStorage } from './MultiArrayStorage';
 
 import { presentationRows } from '../test/helpers/ArrayStorage';
 import path from 'node:path';
 import { Complex, ComplexType, toNumber } from './Complex';
+import { ComplexNumber } from './ComplexNumber';
 import { MathOperation } from './MathOperation';
 import { BLAS } from './BLAS';
 import { LAPACKtest, EXPECT_TOL } from './LAPACKtest';
@@ -1012,6 +1013,342 @@ describe(`${unitName} unit test (.${testExtension} test file).`, () => {
                         expect(Complex.realToNumber(C1.array[MultiArrayStorage.rowColumnIndex(C1.dimension, i, j)] as ComplexType)).toBeCloseTo(
                             Complex.realToNumber(C2.array[MultiArrayStorage.rowColumnIndex(C2.dimension, i, j)] as ComplexType),
                         );
+                    }
+                }
+            });
+        });
+
+        describe('Unboxed fast paths and edge cases', () => {
+            class SubComplexNumber extends ComplexNumber {}
+
+            let previousEngine: typeof Complex.engine;
+            let previousBlasSettings: typeof BLAS.settings;
+
+            beforeEach(() => {
+                previousEngine = Complex.engine;
+                previousBlasSettings = { ...BLAS.settings };
+            });
+
+            afterEach(() => {
+                BLAS.set(previousBlasSettings);
+                Complex.engine = previousEngine;
+            });
+
+            it.each(['number', 'decimal'] as const)('handles real, complex, and mixed matrices across gemm, gemm_kernel, gemm_block, and gemv (%s)', (engine) => {
+                Complex.engine = engine;
+                const A = MatrixStorage.create<ComplexType>(3, 3, (i, j) => (i === 1 && j === 2 ? Complex.create(2, -1) : Complex.create(i + 1, j === 0 ? 0 : 0.5)));
+                const B = MatrixStorage.create<ComplexType>(3, 2, (i, j) => (j === 0 ? Complex.create(i + 2, 0) : Complex.create(1 - i, i + 1)));
+
+                const CUnblocked = MatrixStorage.create<ComplexType>(3, 2, () => Complex.zero());
+                BLAS.set({ blockThreshold: Infinity });
+                BLAS.gemm(Complex.one(), A, B, Complex.zero(), CUnblocked);
+
+                const CBlocked = MatrixStorage.create<ComplexType>(3, 2, () => Complex.zero());
+                BLAS.set({ blockThreshold: 1, blockSize: 2 });
+                BLAS.gemm(Complex.one(), A, B, Complex.zero(), CBlocked, 2);
+
+                const CBlockDirect = MatrixStorage.create<ComplexType>(3, 2, () => Complex.create(1, -1));
+                BLAS.gemm_block(A, B, CBlockDirect, Complex.create(2, 1), Complex.create(3, 0), 2);
+
+                expectMatrixClose(CBlocked, CUnblocked);
+
+                for (let i = 0; i < 3; i++) {
+                    for (let j = 0; j < 2; j++) {
+                        let ref = Complex.zero();
+                        for (let k = 0; k < 3; k++) {
+                            ref = Complex.add(ref, Complex.mul(A.data[i + k * 3], B.data[k + j * 3]));
+                        }
+                        expectComplexCloseTo(CUnblocked.data[i + j * 3], ref);
+                        const expectedBlock = Complex.add(Complex.mul(Complex.create(3, 0), Complex.create(1, -1)), Complex.mul(Complex.create(2, 1), ref));
+                        expectComplexCloseTo(CBlockDirect.data[i + j * 3], expectedBlock);
+                    }
+                }
+
+                // gemm_kernel on a sub-tile with nullish destination slots
+                const RKernel = matrixRef(new Array<ComplexType>(6), 3, 2);
+                BLAS.gemm_kernel(A, B, RKernel, 0, 3, 0, 2, 0, 3);
+                expectMatrixClose(RKernel, CUnblocked);
+
+                // gemv for N, T, C with nonzero alpha and beta
+                for (const trans of ['N', 'T', 'C'] as const) {
+                    const x = vectorRef([Complex.create(1, 0), Complex.create(2, -1), Complex.create(-1, 0.5)]);
+                    const y = vectorRef([Complex.create(4, 1), Complex.create(-2, 0), Complex.create(0.5, -0.5)]);
+                    const yOrig = y.data.map((v) => Complex.copy(v));
+                    const alpha = Complex.create(2, -1);
+                    const beta = Complex.create(-1, 0.5);
+                    BLAS.gemv(A, x, y, alpha, beta, trans);
+                    for (let i = 0; i < 3; i++) {
+                        let acc = Complex.zero();
+                        for (let j = 0; j < 3; j++) {
+                            const aij = trans === 'N' ? A.data[i + j * 3] : trans === 'T' ? A.data[j + i * 3] : Complex.conj(A.data[j + i * 3]);
+                            acc = Complex.add(acc, Complex.mul(aij, x.data[j]));
+                        }
+                        const expected = Complex.add(Complex.mul(beta, yOrig[i]), Complex.mul(alpha, acc));
+                        expectComplexCloseTo(y.data[i], expected);
+                    }
+                }
+            });
+
+            it('preserves exact IEEE-754 NaN, Infinity, -Infinity, and -0 semantics on number engine', () => {
+                Complex.engine = 'number';
+                BLAS.set({ blockThreshold: Infinity });
+
+                // Real Inf * finite real must keep imag = 0 (not NaN)
+                const xInf = MatrixStorage.create<ComplexType>(1, 2, (_i, j) => Complex.create(j === 0 ? Infinity : -0, 0));
+                const yInf = MatrixStorage.create<ComplexType>(1, 2, () => Complex.create(0, -0));
+                BLAS.axpy(Complex.create(1, 0), xInf, yInf);
+                expect(Complex.realToNumber(yInf.data[0])).toBe(Infinity);
+                expect(Object.is(Complex.imagToNumber(yInf.data[0]), 0)).toBe(true);
+                expect(Object.is(Complex.realToNumber(yInf.data[1]), 0)).toBe(true);
+                expect(Object.is(Complex.imagToNumber(yInf.data[1]), 0)).toBe(true);
+
+                // nrm2 with NaN, Infinity, and extreme scaling
+                expect(Number.isNaN(Complex.realToNumber(BLAS.nrm2(vectorRef([Complex.create(NaN, 0)]))))).toBe(true);
+                expect(Number.isNaN(Complex.realToNumber(BLAS.nrm2(vectorRef([Complex.create(Infinity, 0), Complex.create(NaN, 0)]))))).toBe(true);
+                expect(Complex.realToNumber(BLAS.nrm2(vectorRef([Complex.create(Infinity, 0), Complex.create(Infinity, 0)])))).toBe(Infinity);
+                expect(Complex.realToNumber(BLAS.nrm2(vectorRef([Complex.create(1e200, 0), Complex.create(1e-200, 0)])))).toBeCloseTo(1e200);
+                expect(Complex.realToNumber(BLAS.nrm2(vectorRef([Complex.create(1e-200, 0), Complex.create(1e200, 0)])))).toBeCloseTo(1e200);
+
+                // dotu / dotc / nrm2sq with Inf and NaN
+                const vInf = vectorRef([Complex.create(Infinity, 0), Complex.create(1, 0)]);
+                const vOne = vectorRef([Complex.create(1, 0), Complex.create(2, 0)]);
+                const du = BLAS.dotu(vInf, vOne);
+                expect(Complex.realToNumber(du)).toBe(Infinity);
+                expect(Object.is(Complex.imagToNumber(du), 0)).toBe(true);
+                const dc = BLAS.dotc(vInf, vOne);
+                expect(Complex.realToNumber(dc)).toBe(Infinity);
+                expect(Object.is(Complex.imagToNumber(dc), 0)).toBe(true);
+                expect(Complex.realToNumber(BLAS.nrm2sq(vInf))).toBe(Infinity);
+
+                // trsm signed-zero parity with negative real diagonal: 0 / -2 = -0
+                const U = MatrixStorage.create<ComplexType>(1, 1, () => Complex.create(-2, 0));
+                const B = MatrixStorage.create<ComplexType>(1, 1, () => Complex.create(4, 0));
+                const X = BLAS.trsm(U, B, { side: 'left', uplo: 'upper', transA: 'N', unitDiagonal: false });
+                expect(Complex.realToNumber(X.data[0])).toBe(-2);
+                expect(Object.is(Complex.imagToNumber(X.data[0]), -0)).toBe(true);
+
+                // trsm zero diagonal produces Infinity/NaN identically to ComplexNumber.rdiv
+                const UZero = MatrixStorage.create<ComplexType>(1, 1, () => Complex.create(0, 0));
+                const XInf = BLAS.trsm(UZero, B, { side: 'left', uplo: 'upper', transA: 'N', unitDiagonal: false });
+                expect(Complex.realToNumber(XInf.data[0])).toBe(Infinity);
+                expect(Object.is(Complex.imagToNumber(XInf.data[0]), 0)).toBe(true);
+
+                // gemm with mixed real/complex and NaN
+                const AMix = MatrixStorage.create<ComplexType>(2, 2, (i, j) => (i === 0 && j === 0 ? Complex.create(NaN, 0) : Complex.create(i + 1, j === 1 ? 1 : 0)));
+                const BMix = MatrixStorage.create<ComplexType>(2, 2, (i, j) => Complex.create(i + j + 1, i === 1 ? -1 : 0));
+                const CMix = MatrixStorage.create<ComplexType>(2, 2, () => Complex.zero());
+                BLAS.gemm(Complex.one(), AMix, BMix, Complex.zero(), CMix);
+                expect(Number.isNaN(Complex.realToNumber(CMix.data[0]))).toBe(true);
+            });
+
+            it.each(['number', 'decimal'] as const)('handles empty matrices and vectors cleanly (%s)', (engine) => {
+                Complex.engine = engine;
+                const empty0x0 = MatrixStorage.create<ComplexType>(0, 0);
+                const empty0x2 = MatrixStorage.create<ComplexType>(0, 2);
+                const empty2x0 = MatrixStorage.create<ComplexType>(2, 0);
+                const mat2x2 = MatrixStorage.create<ComplexType>(2, 2, () => Complex.create(3, 1));
+                const emptyVec = vectorRef<ComplexType>([], 0, 0);
+
+                BLAS.gemm(Complex.one(), empty2x0, empty0x2, Complex.zero(), mat2x2);
+                expectComplexCloseTo(mat2x2.data[0], Complex.create(3, 1));
+
+                BLAS.gemm(Complex.zero(), empty0x0, empty0x0, Complex.two(), empty0x0);
+                BLAS.gemm_kernel(mat2x2, mat2x2, mat2x2, 1, 1, 0, 2, 0, 2);
+                expect(() => BLAS.gemm_block(empty0x0, empty0x0, empty0x0, Complex.one(), Complex.zero())).toThrow('BLAS.gemm_block: output dimension mismatch with C');
+                BLAS.gemv(empty0x2, vectorRef([Complex.one(), Complex.two()]), emptyVec, Complex.one(), Complex.zero(), 'N');
+                BLAS.scal(Complex.two(), emptyVec);
+                BLAS.ger(empty0x0, Complex.one(), emptyVec, emptyVec);
+                BLAS.geru(emptyVec, emptyVec, Complex.one(), empty0x0);
+                BLAS.gerc(emptyVec, emptyVec, Complex.one(), empty0x0);
+
+                expectComplexCloseTo(BLAS.dotu(emptyVec, emptyVec), Complex.zero());
+                expectComplexCloseTo(BLAS.dotc(emptyVec, emptyVec), Complex.zero());
+                expectComplexCloseTo(BLAS.nrm2(emptyVec), Complex.zero());
+                expectComplexCloseTo(BLAS.nrm2sq(emptyVec), Complex.zero());
+                expect(BLAS.trsm(mat2x2, empty2x0, { side: 'left', uplo: 'upper', transA: 'N', unitDiagonal: false }).data).toHaveLength(0);
+                expect(() => BLAS.trsm(empty0x0, empty0x0)).toThrow('BLAS.trsm: A must be square.');
+                expect(() => BLAS.trsv(empty0x0, emptyVec, { uplo: 'upper', transA: 'N', unitDiagonal: false })).toThrow('BLAS.trsm: A must be square.');
+            });
+
+            it('falls back cleanly for custom ComplexNumber subclasses while on number engine', () => {
+                Complex.engine = 'number';
+                const sub = (re: number, im = 0): ComplexType => new SubComplexNumber(re, im);
+
+                const A = MatrixStorage.create<ComplexType>(2, 2, (i, j) => sub(i + 2 * j + 1, j));
+                const B = MatrixStorage.create<ComplexType>(2, 2, (i, j) => sub(i + 1, -j));
+                const CUnblocked = MatrixStorage.create<ComplexType>(2, 2, () => sub(0, 0));
+                const CBlocked = MatrixStorage.create<ComplexType>(2, 2, () => sub(0, 0));
+                const CBlock = MatrixStorage.create<ComplexType>(2, 2, () => sub(1, 0));
+
+                BLAS.set({ blockThreshold: Infinity });
+                BLAS.gemm(sub(2, -1), A, B, sub(0, 0), CUnblocked);
+                BLAS.set({ blockThreshold: 0, blockSize: 1 });
+                BLAS.gemm(sub(1, 0), A, B, sub(0, 0), CBlocked, 1);
+                BLAS.gemm_block(A, B, CBlock, sub(1, 0), sub(2, 0), 1);
+
+                for (let i = 0; i < 2; i++) {
+                    for (let j = 0; j < 2; j++) {
+                        let ref = Complex.zero();
+                        for (let k = 0; k < 2; k++) ref = Complex.add(ref, Complex.mul(A.data[i + k * 2], B.data[k + j * 2]));
+                        expectComplexCloseTo(CUnblocked.data[i + j * 2], Complex.mul(sub(2, -1), ref));
+                        expectComplexCloseTo(CBlocked.data[i + j * 2], ref);
+                        expectComplexCloseTo(CBlock.data[i + j * 2], Complex.add(sub(2, 0), ref));
+                    }
+                }
+
+                // Level 1 & 2 fallback checks with SubComplexNumber
+                const vx = vectorRef([sub(1, 2), sub(3, -1)]);
+                const vy = vectorRef([sub(2, 0), sub(-1, 1)]);
+                expectComplexCloseTo(BLAS.dotu(vx, vy), Complex.add(Complex.mul(vx.data[0], vy.data[0]), Complex.mul(vx.data[1], vy.data[1])));
+                expectComplexCloseTo(BLAS.dotc(vx, vy), Complex.add(Complex.mul(Complex.conj(vx.data[0]), vy.data[0]), Complex.mul(Complex.conj(vx.data[1]), vy.data[1])));
+                expect(Complex.realToNumber(BLAS.nrm2sq(vx))).toBeCloseTo(15);
+                expect(Complex.realToNumber(BLAS.nrm2(vx))).toBeCloseTo(Math.sqrt(15));
+
+                const yOut = vectorRef([sub(1, 0), sub(2, 0)]);
+                BLAS.gemv(A, vx, yOut, sub(1, 0), sub(2, 0), 'C');
+                expect(Complex.isInstanceOf(yOut.data[0])).toBe(true);
+
+                const U = MatrixStorage.create<ComplexType>(2, 2, (i, j) => (i > j ? sub(0, 0) : sub(i + j + 2, j - i)));
+                const X = BLAS.trsm(U, B, { side: 'left', uplo: 'upper', transA: 'N', unitDiagonal: false });
+                const check = MatrixStorage.create<ComplexType>(2, 2, () => Complex.zero());
+                BLAS.set({ blockThreshold: Infinity });
+                BLAS.gemm(Complex.one(), U, X, Complex.zero(), check);
+                expectMatrixClose(check, B);
+
+                const xArr = new MultiArray(
+                    [2, 1],
+                    [sub(1, 1), sub(2, 0)].map((v) => [v]),
+                );
+                const yArr = new MultiArray(
+                    [2, 1],
+                    [sub(3, 0), sub(0, 1)].map((v) => [v]),
+                );
+                const cArr = new MultiArray([2, 2], Complex.zero());
+                BLAS.gerc_nd_direct(xArr, yArr, cArr);
+                expectComplexCloseTo(cArr.array[0] as ComplexType, Complex.create(3, -3));
+            });
+
+            it('supports gerc, gerc_nd, gerc_nd_direct, and negative increments in number and decimal modes', () => {
+                for (const engine of ['number', 'decimal'] as const) {
+                    Complex.engine = engine;
+                    const xData = [Complex.create(1, 1), Complex.create(99, 0), Complex.create(2, -1)];
+                    const yData = [Complex.create(3, 0), Complex.create(88, 0), Complex.create(0, 2)];
+                    const xRev = vectorRef(xData, 2, 2, -2); // [2-i, 1+i]
+                    const yRev = vectorRef(yData, 2, 2, -2); // [2i, 3]
+                    const C = MatrixStorage.create<ComplexType>(2, 2, () => Complex.create(1, 0));
+                    BLAS.gerc(xRev, yRev, Complex.create(2, 0), C);
+                    // C[0,0] = 1 + 2 * (2-i) * conj(2i) = 1 + 2*(2-i)*(-2i) = 1 + 2*(-2 - 4i) = -3 - 8i
+                    expectComplexCloseTo(C.data[0], Complex.create(-3, -8));
+                    // C[1,1] = 1 + 2 * (1+i) * 3 = 7 + 6i
+                    expectComplexCloseTo(C.data[3], Complex.create(7, 6));
+
+                    const mx = MultiArray.toColumnVector([Complex.create(1, 2), Complex.create(3, 0)]);
+                    const my = MultiArray.toColumnVector([Complex.create(4, -1), Complex.create(0, 2)]);
+                    const c1 = new MultiArray([2, 2], Complex.zero());
+                    const c2 = new MultiArray([2, 2], Complex.zero());
+                    BLAS.gerc_nd(mx, my, c1);
+                    BLAS.gerc_nd_direct(mx, my, c2);
+                    expectMatrixClose(c1, c2);
+                }
+            });
+
+            it('preserves non-finite nrm2 semantics across number, decimal, and mixed subclass vectors', () => {
+                for (const engine of ['number', 'decimal'] as const) {
+                    Complex.engine = engine;
+                    const nanRes = BLAS.nrm2(vectorRef([Complex.create(NaN, 0)]));
+                    expect(Number.isNaN(Complex.realToNumber(nanRes))).toBe(true);
+                    expect(Complex.imagToNumber(nanRes)).toBe(0);
+
+                    const twoInf = BLAS.nrm2(vectorRef([Complex.create(Infinity, 0), Complex.create(Infinity, 0)]));
+                    expect(Complex.realToNumber(twoInf)).toBe(Infinity);
+                    expect(Complex.imagToNumber(twoInf)).toBe(0);
+                    expect(twoInf.type).toBe(ComplexNumber.REAL);
+
+                    const infThenNan = BLAS.nrm2(vectorRef([Complex.create(Infinity, 0), Complex.create(0, NaN)]));
+                    expect(Number.isNaN(Complex.realToNumber(infThenNan))).toBe(true);
+                    expect(Complex.imagToNumber(infThenNan)).toBe(0);
+                }
+
+                Complex.engine = 'number';
+                const mixInfSub = BLAS.nrm2(vectorRef<ComplexType>([new ComplexNumber(Infinity, 0), new SubComplexNumber(3, 4)]));
+                expect(Complex.realToNumber(mixInfSub)).toBe(Infinity);
+                expect(Complex.imagToNumber(mixInfSub)).toBe(0);
+                expect(mixInfSub.type).toBe(ComplexNumber.REAL);
+
+                const mixInfNanSub = BLAS.nrm2(vectorRef<ComplexType>([new ComplexNumber(Infinity, 0), new SubComplexNumber(NaN, 0)]));
+                expect(Number.isNaN(Complex.realToNumber(mixInfNanSub))).toBe(true);
+
+                const onlyNanSub = BLAS.nrm2(vectorRef<ComplexType>([new SubComplexNumber(NaN, 0)]));
+                expect(Number.isNaN(Complex.realToNumber(onlyNanSub))).toBe(true);
+            });
+
+            it('preserves IEEE-754 geru, .type parity (dotu/dotc/gemv/gemm_block), and -0 imaginary signs in trsm', () => {
+                // geru: real fast path with Infinity / NaN alpha on complex C
+                Complex.engine = 'number';
+                for (const alphaVal of [Infinity, NaN]) {
+                    const cFast = MatrixStorage.create<ComplexType>(1, 1, () => new ComplexNumber(1, 2));
+                    const cRef = MatrixStorage.create<ComplexType>(1, 1, () => new SubComplexNumber(1, 2));
+                    BLAS.geru(vectorRef([new ComplexNumber(1, 0)]), vectorRef([new ComplexNumber(1, 0)]), new ComplexNumber(alphaVal, 0), cFast);
+                    BLAS.geru(vectorRef([new SubComplexNumber(1, 0)]), vectorRef([new SubComplexNumber(1, 0)]), new SubComplexNumber(alphaVal, 0), cRef);
+                    expect(Object.is(Complex.realToNumber(cFast.data[0]), Complex.realToNumber(cRef.data[0]))).toBe(true);
+                    expect(Object.is(Complex.imagToNumber(cFast.data[0]), Complex.imagToNumber(cRef.data[0]))).toBe(true);
+                }
+
+                // .type parity for dotu, dotc, and gemv across decimal & subclass fallbacks
+                for (const engine of ['number', 'decimal'] as const) {
+                    Complex.engine = engine;
+                    const make = (r: number, i: number): ComplexType => (engine === 'number' ? new SubComplexNumber(r, i) : Complex.create(r, i));
+                    const vx = vectorRef([make(1, 2)]);
+                    const vy = vectorRef([make(3, 1)]);
+                    expect(BLAS.dotu(vx, vy).type).toBe(ComplexNumber.COMPLEX);
+                    expect(BLAS.dotc(vx, vy).type).toBe(ComplexNumber.COMPLEX);
+
+                    const A = MatrixStorage.create<ComplexType>(1, 1, () => make(1, 1));
+                    const yCell = make(2, 0);
+                    const y = vectorRef([yCell]);
+                    BLAS.gemv(A, vectorRef([make(1, 0)]), y, make(1, 0), make(1, 0), 'N');
+                    expect(y.data[0]).not.toBe(yCell);
+                    expect(y.data[0].type).toBe(ComplexNumber.COMPLEX);
+
+                    const yTinyBeta = vectorRef([make(1e16, 0)]);
+                    BLAS.gemv(
+                        MatrixStorage.create<ComplexType>(1, 1, () => make(0, 0)),
+                        vectorRef([make(0, 0)]),
+                        yTinyBeta,
+                        make(0, 0),
+                        make(1e-16, 0),
+                        'N',
+                    );
+                    expect(Complex.realToNumber(yTinyBeta.data[0])).toBeCloseTo(1);
+                }
+
+                // gemm_block: beta=1 with zero row in A preserves untouched C element & LOGICAL type
+                Complex.engine = 'number';
+                const aZeroRow = MatrixStorage.create<ComplexType>(2, 2, (i, j) => (i === 0 ? new ComplexNumber(0, 0) : new ComplexNumber(j + 1, 0)));
+                const bMat = MatrixStorage.create<ComplexType>(2, 1, () => new ComplexNumber(2, 0));
+                const logicalCell = new ComplexNumber(1, 0, ComplexNumber.LOGICAL);
+                const cMat = MatrixStorage.create<ComplexType>(2, 1, (i) => (i === 0 ? logicalCell : new ComplexNumber(5, 0)));
+                BLAS.gemm_block(aZeroRow, bMat, cMat, Complex.one(), Complex.one(), 2);
+                expect(cMat.data[0]).toBe(logicalCell);
+                expect(cMat.data[0].type).toBe(ComplexNumber.LOGICAL);
+                expect(Complex.realToNumber(cMat.data[1])).toBeCloseTo(11);
+
+                // trsm left & right signed-zero (-0) imaginary parity
+                const triPos = MatrixStorage.create<ComplexType>(2, 2, (i, j) => (i <= j ? new ComplexNumber(i === j ? 2 : 1, 0) : new ComplexNumber(0, 0)));
+                const triNeg = MatrixStorage.create<ComplexType>(2, 2, (i, j) => (i <= j ? new ComplexNumber(i === j ? -2 : 1, 0) : new ComplexNumber(0, 0)));
+                const rhsNegZero = MatrixStorage.create<ComplexType>(2, 2, () => new ComplexNumber(4, -0));
+                for (const side of ['left', 'right'] as const) {
+                    for (const unitDiagonal of [false, true]) {
+                        for (const tri of [triPos, triNeg]) {
+                            const xFast = BLAS.trsm(tri, rhsNegZero, { side, uplo: 'upper', transA: 'N', unitDiagonal });
+                            const triSub = MatrixStorage.create<ComplexType>(2, 2, (i, j) => new SubComplexNumber((tri.data[i + j * 2] as ComplexNumber).re, 0));
+                            const rhsSub = MatrixStorage.create<ComplexType>(2, 2, () => new SubComplexNumber(4, -0));
+                            const xRef = BLAS.trsm(triSub, rhsSub, { side, uplo: 'upper', transA: 'N', unitDiagonal });
+                            for (let k = 0; k < 4; k++) {
+                                expect(Object.is(Complex.realToNumber(xFast.data[k]), Complex.realToNumber(xRef.data[k]))).toBe(true);
+                                expect(Object.is(Complex.imagToNumber(xFast.data[k]), Complex.imagToNumber(xRef.data[k]))).toBe(true);
+                            }
+                        }
                     }
                 }
             });
