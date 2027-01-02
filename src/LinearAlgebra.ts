@@ -895,10 +895,10 @@ abstract class LinearAlgebra {
             const result = new MultiArray([left.dimension[0], right.dimension[1]]);
             BLAS.gemm(
                 Complex.one(),
-                MatrixStorage.submatrix(MultiArrayStorage.matrix(left) as MatrixRef<ComplexType>, 0, 0, left.dimension[0], left.dimension[1]),
-                MatrixStorage.submatrix(MultiArrayStorage.matrix(right) as MatrixRef<ComplexType>, 0, 0, left.dimension[1], right.dimension[1]),
+                MultiArrayStorage.matrix(left) as MatrixRef<ComplexType>,
+                MultiArrayStorage.matrix(right) as MatrixRef<ComplexType>,
                 Complex.zero(),
-                MatrixStorage.submatrix(MultiArrayStorage.matrix(result) as MatrixRef<ComplexType>, 0, 0, left.dimension[0], right.dimension[1]),
+                MultiArrayStorage.matrix(result) as MatrixRef<ComplexType>,
             );
             MultiArray.setType(result);
             return result;
@@ -920,10 +920,10 @@ abstract class LinearAlgebra {
         const result = new MultiArray([left.dimension[0], right.dimension[1]]);
         BLAS.gemm(
             Complex.one(),
-            MatrixStorage.submatrix(MultiArrayStorage.matrix(left) as MatrixRef<ComplexType>, 0, 0, left.dimension[0], left.dimension[1]),
-            MatrixStorage.submatrix(MultiArrayStorage.matrix(right) as MatrixRef<ComplexType>, 0, 0, left.dimension[1], right.dimension[1]),
+            MultiArrayStorage.matrix(left) as MatrixRef<ComplexType>,
+            MultiArrayStorage.matrix(right) as MatrixRef<ComplexType>,
             Complex.zero(),
-            MatrixStorage.submatrix(MultiArrayStorage.matrix(result) as MatrixRef<ComplexType>, 0, 0, left.dimension[0], right.dimension[1]),
+            MultiArrayStorage.matrix(result) as MatrixRef<ComplexType>,
         );
         MultiArray.setType(result);
         return result;

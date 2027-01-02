@@ -116,31 +116,108 @@ abstract class Complex implements ComplexInterfaceBase {
             facade[prop] =
                 prop === 'isInstanceOf'
                     ? (value: unknown) => {
+                          const currentBackend = Complex._engineBackend;
+                          if (value instanceof currentBackend) return true;
                           if (!(value instanceof ComplexNumber || value instanceof ComplexDecimal)) return false;
                           Complex.adopt(value);
                           return true;
                       }
                     : typeof entry === 'function'
-                      ? (...args: unknown[]) => {
-                            for (const argument of args) Complex.adoptArgument(argument);
-                            const current = this._engineBackend as unknown as Record<ComplexStaticKey, (...values: unknown[]) => unknown>;
-                            return Reflect.apply(current[prop], this._engineBackend, args);
-                        }
+                      ? Complex.createFacadeMethod(prop, entry.length)
                       : prop === 'mapFunction' || prop === 'twoArgFunction' || prop === 'applyFunction'
                         ? Object.fromEntries(
                               Object.keys(entry as object).map((name) => [
                                   name,
-                                  (...args: unknown[]) => {
-                                      for (const argument of args) Complex.adoptArgument(argument);
-                                      const table = (this._engineBackend as unknown as Record<string, Record<string, (...values: unknown[]) => unknown>>)[prop];
-                                      return table[name](...args);
-                                  },
+                                  prop === 'twoArgFunction'
+                                      ? (left: unknown, right: unknown) => {
+                                            const currentBackend = Complex._engineBackend;
+                                            if (typeof left === 'object' && left !== null && !(left instanceof currentBackend)) Complex.adoptArgument(left);
+                                            if (typeof right === 'object' && right !== null && !(right instanceof currentBackend)) Complex.adoptArgument(right);
+                                            const table = (currentBackend as unknown as Record<string, Record<string, (x: unknown, y: unknown) => unknown>>)[prop];
+                                            return table[name](left, right);
+                                        }
+                                      : (value: unknown) => {
+                                            const currentBackend = Complex._engineBackend;
+                                            if (typeof value === 'object' && value !== null && !(value instanceof currentBackend)) Complex.adoptArgument(value);
+                                            const table = (currentBackend as unknown as Record<string, Record<string, (x: unknown) => unknown>>)[prop];
+                                            return table[name](value);
+                                        },
                               ]),
                           )
                         : entry;
         });
         this.set(this.defaultSettings);
     }
+
+    private static createFacadeMethod(prop: ComplexStaticKey, arity: number): unknown {
+        if (prop === 'minMaxArrayReal' || prop === 'minMaxArrayRealWithIndex' || prop === 'minMaxArrayComplex' || prop === 'minMaxArrayComplexWithIndex') {
+            return (...args: unknown[]) => {
+                const currentBackend = Complex._engineBackend;
+                for (let i = 0; i < args.length; i++) {
+                    const argument = args[i];
+                    if (typeof argument === 'object' && argument !== null && !(argument instanceof currentBackend)) Complex.adoptArgument(argument);
+                }
+                const current = currentBackend as unknown as Record<ComplexStaticKey, (...values: unknown[]) => unknown>;
+                return Reflect.apply(current[prop], currentBackend, args);
+            };
+        }
+        if (prop === 'unparse' || prop === 'unparseMathML') {
+            return (a: unknown, b: unknown, c?: unknown) => {
+                const currentBackend = Complex._engineBackend;
+                if (typeof a === 'object' && a !== null && !(a instanceof currentBackend)) Complex.adoptArgument(a);
+                if (typeof b === 'object' && b !== null && !(b instanceof currentBackend)) Complex.adoptArgument(b);
+                if (typeof c === 'object' && c !== null && !(c instanceof currentBackend)) Complex.adoptArgument(c);
+                return (currentBackend as unknown as Record<ComplexStaticKey, (x: unknown, y: unknown, z?: unknown) => unknown>)[prop](a, b, c);
+            };
+        }
+        if (arity === 0) {
+            return () => (Complex._engineBackend as unknown as Record<ComplexStaticKey, () => unknown>)[prop]();
+        }
+        if (arity === 1) {
+            return (a?: unknown) => {
+                const currentBackend = Complex._engineBackend;
+                if (typeof a === 'object' && a !== null && !(a instanceof currentBackend)) Complex.adoptArgument(a);
+                return (currentBackend as unknown as Record<ComplexStaticKey, (x?: unknown) => unknown>)[prop](a);
+            };
+        }
+        if (arity === 2) {
+            return (a: unknown, b: unknown) => {
+                const currentBackend = Complex._engineBackend;
+                if (typeof a === 'object' && a !== null && !(a instanceof currentBackend)) Complex.adoptArgument(a);
+                if (typeof b === 'object' && b !== null && !(b instanceof currentBackend)) Complex.adoptArgument(b);
+                return (currentBackend as unknown as Record<ComplexStaticKey, (x: unknown, y: unknown) => unknown>)[prop](a, b);
+            };
+        }
+        if (arity === 3) {
+            return (a: unknown, b: unknown, c: unknown) => {
+                const currentBackend = Complex._engineBackend;
+                if (typeof a === 'object' && a !== null && !(a instanceof currentBackend)) Complex.adoptArgument(a);
+                if (typeof b === 'object' && b !== null && !(b instanceof currentBackend)) Complex.adoptArgument(b);
+                if (typeof c === 'object' && c !== null && !(c instanceof currentBackend)) Complex.adoptArgument(c);
+                return (currentBackend as unknown as Record<ComplexStaticKey, (x: unknown, y: unknown, z: unknown) => unknown>)[prop](a, b, c);
+            };
+        }
+        if (arity === 4) {
+            return (a?: unknown, b?: unknown, c?: unknown, d?: unknown) => {
+                const currentBackend = Complex._engineBackend;
+                if (typeof a === 'object' && a !== null && !(a instanceof currentBackend)) Complex.adoptArgument(a);
+                if (typeof b === 'object' && b !== null && !(b instanceof currentBackend)) Complex.adoptArgument(b);
+                if (typeof c === 'object' && c !== null && !(c instanceof currentBackend)) Complex.adoptArgument(c);
+                if (typeof d === 'object' && d !== null && !(d instanceof currentBackend)) Complex.adoptArgument(d);
+                return (currentBackend as unknown as Record<ComplexStaticKey, (w?: unknown, x?: unknown, y?: unknown, z?: unknown) => unknown>)[prop](a, b, c, d);
+            };
+        }
+        return (...args: unknown[]) => {
+            const currentBackend = Complex._engineBackend;
+            for (let i = 0; i < args.length; i++) {
+                const argument = args[i];
+                if (typeof argument === 'object' && argument !== null && !(argument instanceof currentBackend)) Complex.adoptArgument(argument);
+            }
+            const current = currentBackend as unknown as Record<ComplexStaticKey, (...values: unknown[]) => unknown>;
+            return Reflect.apply(current[prop], currentBackend, args);
+        };
+    }
+
     /** @internal Preserve numeric identity when a retained execution temporary crosses a backend switch. */
     public static adopt(value: ComplexNumber | ComplexDecimal): void {
         const backend = Complex._engineBackend;
@@ -151,8 +228,12 @@ abstract class Complex implements ComplexInterfaceBase {
     }
 
     private static adoptArgument(value: unknown): void {
+        if (typeof value !== 'object' || value === null) return;
+        if (value instanceof Complex._engineBackend) return;
         if (value instanceof ComplexNumber || value instanceof ComplexDecimal) Complex.adopt(value);
-        else if (Array.isArray(value)) for (const item of value) Complex.adoptArgument(item);
+        else if (Array.isArray(value)) {
+            for (let i = 0; i < value.length; i++) Complex.adoptArgument(value[i]);
+        }
     }
 
     public static readonly LOGICAL: number;

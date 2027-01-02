@@ -1,6 +1,7 @@
 import { type VectorRef, vectorValues } from './ArrayReference';
 import type { TUnaryOperationLeftName, TBinaryOperationName } from './ComplexInterface';
 import { Complex, ComplexType } from './Complex';
+import { ComplexNumber } from './ComplexNumber';
 import { CharString } from './CharString';
 import type { RuntimeDisplay, RuntimeEvaluationContext } from './RuntimeDisplay';
 import { RuntimeValue } from './RuntimeValue';
@@ -312,13 +313,42 @@ class MultiArray<ELEMENT = Elements> {
             // makes the canonical element count zero.
             if (rows > 0xffffffff) throw new RangeError('Invalid array length');
             const columns = typeof fill === 'function' || !fill ? (shape[1] ?? 0) : this.dimension[1];
-            this.array = new Array<ElementType<ELEMENT>>(rows * this.dimension[1]);
-            for (let r = 0; r < rows; r++)
-                for (let c = 0; c < columns; c++) {
-                    this.array[MultiArrayStorage.rowColumnIndex(this.dimension, r, c)] = (
-                        typeof fill === 'function' ? fill(...MultiArray.rowColumnToSubscript(shape, r, c)) : fill ? RuntimeValue.copy(fill) : Complex.zero()
-                    ) as ElementType<ELEMENT>;
+            const total = rows * this.dimension[1];
+            const data = new Array<ElementType<ELEMENT>>(total);
+            this.array = data;
+            if (!fill && columns === this.dimension[1]) {
+                if (Complex.engine === 'number') {
+                    for (let idx = 0; idx < total; idx++) {
+                        data[idx] = new ComplexNumber(0, 0, ComplexNumber.REAL) as unknown as ElementType<ELEMENT>;
+                    }
+                } else {
+                    for (let idx = 0; idx < total; idx++) {
+                        data[idx] = Complex.zero() as unknown as ElementType<ELEMENT>;
+                    }
                 }
+            } else if (
+                fill &&
+                typeof fill !== 'function' &&
+                columns === this.dimension[1] &&
+                Complex.engine === 'number' &&
+                typeof fill === 'object' &&
+                (fill as { constructor?: unknown }).constructor === ComplexNumber &&
+                !Object.prototype.hasOwnProperty.call(fill, 'copy')
+            ) {
+                const fRe = (fill as ComplexNumber).re;
+                const fIm = (fill as ComplexNumber).im;
+                const fType = (fill as ComplexNumber).type;
+                for (let idx = 0; idx < total; idx++) {
+                    data[idx] = new ComplexNumber(fRe, fIm, fType) as unknown as ElementType<ELEMENT>;
+                }
+            } else {
+                for (let r = 0; r < rows; r++)
+                    for (let c = 0; c < columns; c++) {
+                        data[MultiArrayStorage.rowColumnIndex(this.dimension, r, c)] = (
+                            typeof fill === 'function' ? fill(...MultiArray.rowColumnToSubscript(shape, r, c)) : fill ? RuntimeValue.copy(fill) : Complex.zero()
+                        ) as ElementType<ELEMENT>;
+                    }
+            }
             if (columns !== this.dimension[1]) MultiArrayStorage.recordRowLengths(this, new Array(rows).fill(columns));
             if (fill && typeof fill !== 'function') this.type = (fill as ElementType)!.type;
             else if (!fill) this.type = -1;
@@ -480,6 +510,26 @@ class MultiArray<ELEMENT = Elements> {
         if (MultiArray.isEmpty(M) && Array.isArray(M.emptyStructureFields)) {
             M.type = MultiArray.STRUCTURE;
             return;
+        }
+        if (!MultiArrayStorage.rowLengths(M)) {
+            const dims = M.dimension;
+            let expected = 1;
+            for (let i = 0; i < dims.length; i++) expected *= dims[i];
+            const data = M.array;
+            if (data.length === expected) {
+                let maxType = -Infinity;
+                for (let i = 0; i < expected; i++) {
+                    if (i in data) {
+                        const t = data[i]!.type;
+                        if (t > maxType || Number.isNaN(t)) maxType = t;
+                    } else {
+                        maxType = NaN;
+                        break;
+                    }
+                }
+                M.type = maxType;
+                return;
+            }
         }
         M.type = Math.max(...MultiArrayStorage.mapRows(M, (row) => Math.max(...MultiArrayStorage.mapVector(row, (value) => value!.type))));
     };
@@ -1983,46 +2033,80 @@ class MultiArray<ELEMENT = Elements> {
     ): ElementType => {
         if (dimension >= M.dimension.length) {
             return M;
-        } else {
-            const dimResult = M.dimension.slice();
-            dimResult[dimension] = 1;
-            const result = new MultiArray(dimResult);
-            const subscriptC = M.dimension.slice();
-            subscriptC[dimension] = 1;
-            const length = subscriptC.reduce((p, c) => p * c, 1);
-            const args = subscriptC.map((s) => MultiArray.rangeArray(s));
-            for (let n = 0; n < length; n++) {
-                const subscriptM = MultiArray.linearIndexToSubscript(subscriptC, n).map((s, r) => args[r][s - 1]);
-                const linearM = MultiArray.subscriptToLinearIndex(M.dimension, subscriptM);
-                const [i, j] = MultiArray.linearIndexToMultiArrayRowColumn(M.dimension[0], M.dimension[1], linearM);
-                const [p, q] = MultiArray.linearIndexToMultiArrayRowColumn(result.dimension[0], result.dimension[1], n);
-                result.array[MultiArrayStorage.rowColumnIndex(result.dimension, p, q)] = initial
-                    ? callback(initial, M.array[MultiArrayStorage.rowColumnIndex(M.dimension, i, j)], n)
-                    : M.array[MultiArrayStorage.rowColumnIndex(M.dimension, i, j)];
-            }
-            for (let d = 2; d <= M.dimension[dimension]; d++) {
-                const subscriptC = M.dimension.slice();
-                subscriptC[dimension] = 1;
-                const args = subscriptC.map((s) => MultiArray.rangeArray(s));
-                args[dimension] = [d];
-                for (let n = 0; n < length; n++) {
-                    const subscriptM = MultiArray.linearIndexToSubscript(subscriptC, n).map((s, r) => args[r][s - 1]);
-                    const linearM = MultiArray.subscriptToLinearIndex(M.dimension, subscriptM);
-                    const [i, j] = MultiArray.linearIndexToMultiArrayRowColumn(M.dimension[0], M.dimension[1], linearM);
-                    const [p, q] = MultiArray.linearIndexToMultiArrayRowColumn(result.dimension[0], result.dimension[1], n);
-                    const subscriptP = MultiArray.linearIndexToSubscript(result.dimension, n);
-                    subscriptP[dimension] = 1;
-                    const [r, s] = MultiArray.subscriptToMultiArrayRowColumn(result.dimension, subscriptP);
-                    result.array[MultiArrayStorage.rowColumnIndex(result.dimension, p, q)] = callback(
-                        result.array[MultiArrayStorage.rowColumnIndex(result.dimension, r, s)],
-                        M.array[MultiArrayStorage.rowColumnIndex(M.dimension, i, j)],
-                        n,
-                    );
+        }
+        const dims = M.dimension;
+        const dimResult = dims.slice();
+        dimResult[dimension] = 1;
+        const axisLen = dims[dimension];
+        if (!MultiArrayStorage.rowLengths(M) && axisLen > 0) {
+            let innerStride = 1;
+            for (let k = 0; k < dimension; k++) innerStride *= dims[k];
+            let outerCount = 1;
+            for (let k = dimension + 1; k < dims.length; k++) outerCount *= dims[k];
+            const outerStride = innerStride * axisLen;
+            const outLen = innerStride * outerCount;
+            const srcArr = M.array;
+            const dstArr = new Array<ElementType>(outLen);
+            for (let outer = 0, dstBase = 0, srcBase = 0; outer < outerCount; outer++, dstBase += innerStride, srcBase += outerStride) {
+                for (let inner = 0; inner < innerStride; inner++) {
+                    const n = dstBase + inner;
+                    const value = srcArr[srcBase + inner];
+                    dstArr[n] = initial ? callback(initial, value, n) : value;
                 }
             }
+            for (let d = 1; d < axisLen; d++) {
+                const dOffset = d * innerStride;
+                for (let outer = 0, dstBase = 0, srcBase = dOffset; outer < outerCount; outer++, dstBase += innerStride, srcBase += outerStride) {
+                    for (let inner = 0; inner < innerStride; inner++) {
+                        const n = dstBase + inner;
+                        dstArr[n] = callback(dstArr[n], srcArr[srcBase + inner], n);
+                    }
+                }
+            }
+            const result = new MultiArray();
+            result.dimension = dimResult;
+            MultiArray.appendSingletonTail(result.dimension, 2);
+            MultiArray.removeSingletonTail(result.dimension);
+            result.array = dstArr;
             MultiArray.setType(result);
             return MultiArray.MultiArrayToScalar(result);
         }
+        const result = new MultiArray(dimResult);
+        const subscriptC = dims.slice();
+        subscriptC[dimension] = 1;
+        const length = subscriptC.reduce((p, c) => p * c, 1);
+        const args = subscriptC.map((s) => MultiArray.rangeArray(s));
+        for (let n = 0; n < length; n++) {
+            const subscriptM = MultiArray.linearIndexToSubscript(subscriptC, n).map((s, r) => args[r][s - 1]);
+            const linearM = MultiArray.subscriptToLinearIndex(dims, subscriptM);
+            const [i, j] = MultiArray.linearIndexToMultiArrayRowColumn(dims[0], dims[1], linearM);
+            const [p, q] = MultiArray.linearIndexToMultiArrayRowColumn(result.dimension[0], result.dimension[1], n);
+            result.array[MultiArrayStorage.rowColumnIndex(result.dimension, p, q)] = initial
+                ? callback(initial, M.array[MultiArrayStorage.rowColumnIndex(dims, i, j)], n)
+                : M.array[MultiArrayStorage.rowColumnIndex(dims, i, j)];
+        }
+        for (let d = 2; d <= axisLen; d++) {
+            const subscriptStep = dims.slice();
+            subscriptStep[dimension] = 1;
+            const stepArgs = subscriptStep.map((s) => MultiArray.rangeArray(s));
+            stepArgs[dimension] = [d];
+            for (let n = 0; n < length; n++) {
+                const subscriptM = MultiArray.linearIndexToSubscript(subscriptStep, n).map((s, r) => stepArgs[r][s - 1]);
+                const linearM = MultiArray.subscriptToLinearIndex(dims, subscriptM);
+                const [i, j] = MultiArray.linearIndexToMultiArrayRowColumn(dims[0], dims[1], linearM);
+                const [p, q] = MultiArray.linearIndexToMultiArrayRowColumn(result.dimension[0], result.dimension[1], n);
+                const subscriptP = MultiArray.linearIndexToSubscript(result.dimension, n);
+                subscriptP[dimension] = 1;
+                const [r, s] = MultiArray.subscriptToMultiArrayRowColumn(result.dimension, subscriptP);
+                result.array[MultiArrayStorage.rowColumnIndex(result.dimension, p, q)] = callback(
+                    result.array[MultiArrayStorage.rowColumnIndex(result.dimension, r, s)],
+                    M.array[MultiArrayStorage.rowColumnIndex(dims, i, j)],
+                    n,
+                );
+            }
+        }
+        MultiArray.setType(result);
+        return MultiArray.MultiArrayToScalar(result);
     };
 
     /**

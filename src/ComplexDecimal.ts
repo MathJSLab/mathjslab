@@ -180,7 +180,9 @@ class ComplexDecimal implements TypeOfComplex.ComplexInterface<Decimal, number, 
 
     public static copy: TypeOfComplex.OneArgComplexHandler<Decimal, ComplexDecimal> = TypeOfComplex.copyFactory<Decimal, ComplexDecimal>(ComplexDecimal);
 
-    public copy = (): ComplexDecimal => new ComplexDecimal(this.re, this.im, this.type);
+    public copy(): ComplexDecimal {
+        return new ComplexDecimal(this.re, this.im, this.type);
+    }
 
     public static toMaxPrecisionValue: TypeOfComplex.OneArgValueComplexHandler<Decimal> = (value: Decimal): Decimal => {
         const precision = this.settings.precision - this.settings.precisionCompare;
@@ -219,7 +221,9 @@ class ComplexDecimal implements TypeOfComplex.ComplexInterface<Decimal, number, 
     public static true: TypeOfComplex.NoArgComplexHandler<Decimal, ComplexDecimal> = TypeOfComplex.literalFactory<Decimal, ComplexDecimal>(ComplexDecimal, 1, 0, ComplexDecimal.LOGICAL);
     public static logical: TypeOfComplex.OneArgComplexHandler<Decimal, ComplexDecimal> = TypeOfComplex.logicalFactory<Decimal, ComplexDecimal>(ComplexDecimal);
     public static toLogical: TypeOfComplex.OneArgComplexHandler<Decimal, ComplexDecimal> = (value: ComplexDecimal): ComplexDecimal => ComplexDecimal.logical(value);
-    public toLogical: TypeOfComplex.NoArgComplexHandler<Decimal, ComplexDecimal> = (): ComplexDecimal => ComplexDecimal.logical(this);
+    public toLogical(): ComplexDecimal {
+        return ComplexDecimal.logical(this);
+    }
     public static and: TypeOfComplex.TwoArgComplexHandler<Decimal, ComplexDecimal> = TypeOfComplex.andFactory<Decimal, ComplexDecimal>(ComplexDecimal);
     public static or: TypeOfComplex.TwoArgComplexHandler<Decimal, ComplexDecimal> = TypeOfComplex.orFactory<Decimal, ComplexDecimal>(ComplexDecimal);
     public static xor: TypeOfComplex.TwoArgComplexHandler<Decimal, ComplexDecimal> = TypeOfComplex.xorFactory<Decimal, ComplexDecimal>(ComplexDecimal);
